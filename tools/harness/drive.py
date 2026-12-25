@@ -46,7 +46,7 @@ PW_CLIENTONLY_FULLCONTENT = 3
 WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
 WM_MOTION, WM_BUTTON = 0x8000 + 77, 0x8000 + 78  # Messages of the port, see runtime/src/port/mouse.cpp.
 BUTTONS = {"lmb": 1, "mmb": 2, "rmb": 3}
-VK = {"enter": 0x0D, "esc": 0x1B, "space": 0x20, "tab": 0x09, "backspace": 0x08, "shift": 0x10,
+VK = {"enter": 0x0D, "esc": 0x1B, "space": 0x20, "tab": 0x09, "backspace": 0x08, "shift": 0x10, "lshift": 0x10, "lctrl": 0x11,
       "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "insert": 0x2D, "f1": 0x70, "f10": 0x79, "f12": 0x7B}
 EXTENDED = {"left", "up", "right", "down", "insert"}
 
@@ -113,7 +113,10 @@ def send_key(hwnd, name, down):
     if name in BUTTONS:
         user32.PostMessageW(hwnd, WM_BUTTON, BUTTONS[name], int(down))
         return
-    vk = VK.get(name) or ord(name.upper())
+    vk = VK.get(name) or (ord(name.upper()) if len(name) == 1 else 0)
+    if not vk:
+        print("no such key:", name)
+        return
     lparam = 1 | (user32.MapVirtualKeyW(vk, 0) << 16) | ((name in EXTENDED) << 24)
     user32.PostMessageW(hwnd, WM_KEYDOWN if down else WM_KEYUP, vk, lparam if down else lparam | 0xC0000000)
 
