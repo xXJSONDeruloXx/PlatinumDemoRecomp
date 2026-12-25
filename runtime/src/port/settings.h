@@ -9,14 +9,13 @@ namespace Port {
 
 /// Everything a player can change. Kept in port.ini in the user folder; the in-game menu edits it.
 struct Settings {
-    // Picture. Changes to these apply the next time the game starts, because the engine creates its
-    // render targets once.
+    // Picture. A new output size applies the next time the game starts, the rest at once.
     int output_width = 0; ///< 0 uses the size of the monitor.
     int output_height = 0;
     int render_scale = 100; ///< Percent of the output height the 3D scene is drawn at.
     int anisotropy = 16;
 
-    /// What smooths edges and, below 100 % render scale, restores detail. Can change while playing.
+    /// What smooths edges and, below 100 % render scale, restores detail.
     enum UpscalerKind {
         UpscalerAuto, ///< DLSS where it works, and FSR elsewhere.
         UpscalerDlss,
@@ -60,11 +59,17 @@ struct Settings {
         }
     };
 
+    /// Pixels of a scene that fill the largest pool of render targets the engine can have.
+    static constexpr int MaxScenePixels = 11'500'000;
+
     /// The size of the finished picture, with 0 resolved to the given monitor size.
     Size Output(Size monitor) const;
 
-    /// Height the 3D scene is drawn at. The engine derives the width from the aspect ratio.
+    /// Size the 3D scene is drawn at, as far as the engine's memory for pictures allows.
     Size RenderSize(Size output) const;
+
+    /// That size at the highest render scale.
+    static Size LargestRenderSize(Size output);
 
     /// Puts every value back into the range the game and runtime can handle.
     void Clamp();
@@ -81,6 +86,9 @@ struct StartSettings {
     Settings::Size output; ///< Size of the finished picture.
 };
 StartSettings& GetStartSettings();
+
+/// The size the running game should draw the 3D scene at.
+Settings::Size SceneSize();
 
 /// Upscalers expect textures as sharp as they would be at the size of the output.
 float TextureLodBias();

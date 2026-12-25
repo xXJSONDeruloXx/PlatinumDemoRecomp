@@ -88,6 +88,8 @@ public:
             .depth = Image(frame.depth),
             .motion = Image(frame.motion),
             .output = Image(frame.output),
+            .render_width = frame.render_size.width,
+            .render_height = frame.render_size.height,
             .jitter_x = frame.jitter[0],
             .jitter_y = frame.jitter[1],
             .milliseconds = frame.seconds * 1000.0f,

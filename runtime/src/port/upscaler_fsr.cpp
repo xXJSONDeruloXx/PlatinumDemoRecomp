@@ -105,8 +105,8 @@ public:
         desc.output = Resource(frame.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
         desc.jitterOffset = {frame.jitter[0], frame.jitter[1]};
         desc.motionVectorScale = {1.0f, 1.0f};
-        desc.renderSize = {frame.color.size.width, frame.color.size.height};
-        desc.upscaleSize = {frame.output.size.width, frame.output.size.height};
+        desc.renderSize = {frame.render_size.width, frame.render_size.height};
+        desc.upscaleSize = {frame.output_size.width, frame.output_size.height};
         desc.frameTimeDelta = frame.seconds * 1000.0f;
         desc.preExposure = 1.0f;
         desc.reset = frame.reset;

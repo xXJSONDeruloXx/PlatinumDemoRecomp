@@ -474,7 +474,7 @@ bool Rasterizer::ApplyUpscaler(const GraphicsPipeline* pipeline) {
         const auto& images = stage_image_writes.front();
         for (u32 i = 0; i < images.num_set_writes; ++i) {
             const auto id = image_bindings[images.first_image_binding + i].image_id;
-            if (id && id == upscaled_from) {
+            if (id && texture_cache.GetImage(id).image_uid == upscaled_from) {
                 const auto* info = set_writes[images.first_set_write + i].pImageInfo;
                 image_infos[info - image_infos.data()].imageView = upscaled_scene;
             }
@@ -524,28 +524,30 @@ bool Rasterizer::ApplyUpscaler(const GraphicsPipeline* pipeline) {
 
     const auto& scene = image(0);
     const auto start_output = Port::GetStartSettings().output;
-    const vk::Extent2D output{static_cast<u32>(start_output.width),
-                              static_cast<u32>(start_output.height)};
+    // Upscalers can't shrink. A larger scene is smoothed at its own size and the game shrinks it.
+    const auto scene_size = size(scene);
+    const vk::Extent2D output{std::max(static_cast<u32>(start_output.width), scene_size.width),
+                              std::max(static_cast<u32>(start_output.height), scene_size.height)};
     runtime.FlushBarriers();
     const auto upscaled = upscaler.Upscale(
         {
             .image = scene.GetImage(),
             .view = view(0),
             .format = scene.backing->image.image_ci.format,
-            .size = size(scene),
+            .size = scene_size,
         },
-        output);
+        image_bindings[images.first_image_binding].desc.view_info.format, output);
     if (!upscaled) {
         return false;
     }
-    if (size(scene) == output) {
+    if (scene_size == output) {
         const auto* info = set_writes[images.first_set_write].pImageInfo;
         image_infos[info - image_infos.data()].imageView = upscaled;
     } else {
         // This pass still draws at the size of the scene. Whatever reads its result gets the
         // upscaled scene instead.
         upscaled_scene = upscaled;
-        upscaled_from = cb_descs[0].image_id;
+        upscaled_from = texture_cache.GetImage(cb_descs[0].image_id).image_uid;
     }
     return false;
 }

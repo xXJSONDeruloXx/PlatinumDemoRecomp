@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define DLSS_BRIDGE_VERSION 1
+#define DLSS_BRIDGE_VERSION 2
 
 typedef struct DlssBridgeDevice {
     VkInstance instance;
@@ -33,11 +33,15 @@ typedef struct DlssBridgeImage {
     uint32_t height;
 } DlssBridgeImage;
 
+/* Images may be larger than what is used of them, which starts at the top left. DLSS keeps handles
+ * to their views, so views may not be destroyed before DlssBridgeStop. */
 typedef struct DlssBridgeFrame {
     DlssBridgeImage color; /* The inputs are in the shader read only layout. */
     DlssBridgeImage depth;
     DlssBridgeImage motion; /* In pixels of the inputs, from this frame to the previous one. */
     DlssBridgeImage output; /* In the general layout. */
+    uint32_t render_width;
+    uint32_t render_height;
     float jitter_x;
     float jitter_y;
     float milliseconds;

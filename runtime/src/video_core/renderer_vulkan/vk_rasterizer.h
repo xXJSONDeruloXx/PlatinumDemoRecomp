@@ -161,7 +161,7 @@ private:
     Port::ButtonIcons button_icons;
     Port::Upscaler upscaler;
     vk::ImageView upscaled_scene{};
-    VideoCore::ImageId upscaled_from{}; ///< The image that the upscaled scene stands in for.
+    u64 upscaled_from{}; ///< The uid of the image that the upscaled scene stands in for.
     const bool host_markers_enabled;
     const bool guest_markers_enabled;
     const u32 submit_draw_interval;

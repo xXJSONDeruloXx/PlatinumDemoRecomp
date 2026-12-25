@@ -78,6 +78,7 @@ bool Upscaler::IsEnabled() {
         choice = wanted;
         scheduler.Finish();
         backend.reset();
+        outgrown.clear();
         ready = false;
         reset = true;
         has_inputs = false;
@@ -217,6 +218,11 @@ void Upscaler::CreatePipelines() {
 
 Upscaler::OwnImage Upscaler::CreateImage(vk::Format format, vk::Extent2D size, const char* name) {
     const auto device = instance.GetDevice();
+    auto usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc |
+                 vk::ImageUsageFlagBits::eTransferDst;
+    if (instance.IsFormatSupported(format, vk::FormatFeatureFlagBits2::eStorageImage)) {
+        usage |= vk::ImageUsageFlagBits::eStorage;
+    }
     OwnImage result;
     result.format = format;
     result.size = size;
@@ -228,8 +234,7 @@ Upscaler::OwnImage Upscaler::CreateImage(vk::Format format, vk::Extent2D size, c
         .mipLevels = 1,
         .arrayLayers = 1,
         .samples = vk::SampleCountFlagBits::e1,
-        .usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eStorage |
-                 vk::ImageUsageFlagBits::eTransferSrc,
+        .usage = usage,
         .initialLayout = vk::ImageLayout::eUndefined,
     });
     Vulkan::SetObjectName(device, result.image.image, name);
@@ -240,6 +245,41 @@ Upscaler::OwnImage Upscaler::CreateImage(vk::Format format, vk::Extent2D size, c
         .subresourceRange = WholeImage,
     }));
     return result;
+}
+
+/// Makes sure that the image is large enough. It never shrinks, and grows at most once.
+void Upscaler::Reserve(OwnImage& image, vk::Format format, vk::Extent2D size, const char* name) {
+    const auto fits = [&](vk::Extent2D room) {
+        return size.width <= room.width && size.height <= room.height;
+    };
+    if (image.image.image && image.format == format && fits(image.size)) {
+        return;
+    }
+    const auto start_output = GetStartSettings().output;
+    vk::Extent2D room{static_cast<u32>(start_output.width), static_cast<u32>(start_output.height)};
+    if (!fits(room)) {
+        const auto largest = Settings::LargestRenderSize(start_output);
+        room = vk::Extent2D{std::max(size.width, static_cast<u32>(largest.width)),
+                            std::max(size.height, static_cast<u32>(largest.height))};
+    }
+    if (image.image.image) {
+        outgrown.push_back(std::move(image));
+    }
+    image = CreateImage(format, room, name);
+}
+
+void Upscaler::Copy(vk::Image from, vk::Image to, vk::Extent2D size) {
+    constexpr vk::ImageSubresourceLayers layers{
+        .aspectMask = vk::ImageAspectFlagBits::eColor,
+        .layerCount = 1,
+    };
+    const vk::ImageCopy region{
+        .srcSubresource = layers,
+        .dstSubresource = layers,
+        .extent{size.width, size.height, 1},
+    };
+    scheduler.CommandBuffer().copyImage(from, vk::ImageLayout::eTransferSrcOptimal, to,
+                                        vk::ImageLayout::eTransferDstOptimal, region);
 }
 
 void Upscaler::Barrier(vk::ImageLayout from, vk::ImageLayout to,
@@ -289,13 +329,12 @@ void Upscaler::DrawScene(vk::ImageView color, vk::Extent2D size) {
 
 void Upscaler::KeepInputs(vk::ImageView depth_view, vk::ImageView velocity_view, vk::Extent2D size,
                           std::span<const float, 52> constants) {
-    if (motion.size != size) {
-        scheduler.Finish();
-        motion = CreateImage(vk::Format::eR16G16Sfloat, size, "Upscaler motion");
-        depth = CreateImage(vk::Format::eR32Sfloat, size, "Upscaler depth");
+    if (render_size != size) {
+        render_size = size;
         ready = false;
-        reset = true;
     }
+    Reserve(motion, vk::Format::eR16G16Sfloat, size, "Upscaler motion");
+    Reserve(depth, vk::Format::eR32Sfloat, size, "Upscaler depth");
     scheduler.EndRendering();
 
     InputConstants values{
@@ -353,59 +392,86 @@ void Upscaler::KeepInputs(vk::ImageView depth_view, vk::ImageView velocity_view,
     has_inputs = true;
 }
 
-vk::ImageView Upscaler::Upscale(const UpscalerImage& color, vk::Extent2D output_size) {
-    if (!has_inputs || color.size != motion.size) {
+vk::ImageView Upscaler::Upscale(const UpscalerImage& scene, vk::Format view_format,
+                                vk::Extent2D output_size) {
+    if (!has_inputs || scene.size != render_size) {
         // A menu or a loading screen, with nothing to continue from afterwards.
         reset = true;
         return {};
     }
     has_inputs = false;
 
-    if (output.size != output_size || output.format != color.format) {
+    Reserve(color, view_format, render_size, "Upscaler color");
+    Reserve(output, scene.format, output_size, "Upscaler output");
+    const bool is_part = output.size != output_size;
+    if (is_part && (enlarged.size != output_size || enlarged.format != scene.format)) {
         scheduler.Finish();
-        output = CreateImage(color.format, output_size, "Upscaler output");
-        ready = false;
+        enlarged = CreateImage(scene.format, output_size, "Enlarged scene");
     }
-    if (!ready) {
+    if (!ready || last_output_size != output_size) {
+        last_output_size = output_size;
         scheduler.Finish();
         reset = true;
-        ready = backend->Resize(scheduler.CommandBuffer(), motion.size, output_size);
+        ready = backend->Resize(scheduler.CommandBuffer(), render_size, output_size);
         if (!ready) {
             LOG_ERROR(Render_Vulkan, "The upscaler does not work from {}x{} to {}x{}",
-                      motion.size.width, motion.size.height, output_size.width, output_size.height);
+                      render_size.width, render_size.height, output_size.width, output_size.height);
             backend.reset();
             if (choice != Settings::UpscalerFsr) {
                 backend = CreateFsr(instance);
             }
             return {};
         }
-        LOG_INFO(Render_Vulkan, "Upscaling from {}x{} to {}x{}", motion.size.width,
-                 motion.size.height, output_size.width, output_size.height);
+        LOG_INFO(Render_Vulkan, "Upscaling from {}x{} to {}x{}", render_size.width,
+                 render_size.height, output_size.width, output_size.height);
     }
 
     const auto now = std::chrono::steady_clock::now();
     const float seconds = std::chrono::duration<float>(now - last_time).count();
     last_time = now;
 
+    using Layout = vk::ImageLayout;
     scheduler.EndRendering();
+    const std::array scenes{scene.image};
+    const std::array colors{color.image.image};
+    Barrier(Layout::eShaderReadOnlyOptimal, Layout::eTransferSrcOptimal, scenes);
+    Barrier(Layout::eUndefined, Layout::eTransferDstOptimal, colors);
+    Copy(scene.image, color.image.image, render_size);
+    Barrier(Layout::eTransferSrcOptimal, Layout::eShaderReadOnlyOptimal, scenes);
+    Barrier(Layout::eTransferDstOptimal, Layout::eShaderReadOnlyOptimal, colors);
+
     const std::array images{output.image.image};
-    Barrier(vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral, images);
+    Barrier(Layout::eUndefined, Layout::eGeneral, images);
     const bool done = backend->Evaluate(scheduler.CommandBuffer(),
                                         {
                                             .color = color,
                                             .depth = depth,
                                             .motion = motion,
                                             .output = output,
+                                            .render_size = render_size,
+                                            .output_size = output_size,
                                             .jitter = jitter,
                                             .seconds = std::clamp(seconds, 0.001f, 0.1f),
                                             .near_plane = near_plane,
                                             .far_plane = far_plane,
                                             .reset = reset,
                                         });
-    Barrier(vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal, images);
+    if (is_part) {
+        // The game stretches whatever it gets over the whole screen, so it gets the part alone.
+        const std::array parts{enlarged.image.image};
+        Barrier(Layout::eGeneral, Layout::eTransferSrcOptimal, images);
+        Barrier(Layout::eUndefined, Layout::eTransferDstOptimal, parts);
+        Copy(output.image.image, enlarged.image.image, output_size);
+        Barrier(Layout::eTransferDstOptimal, Layout::eShaderReadOnlyOptimal, parts);
+    } else {
+        Barrier(Layout::eGeneral, Layout::eShaderReadOnlyOptimal, images);
+    }
     scheduler.GetDynamicState().Invalidate();
     reset = false;
-    return done ? *output.view : vk::ImageView{};
+    if (!done) {
+        return {};
+    }
+    return is_part ? *enlarged.view : *output.view;
 }
 
 } // namespace Port

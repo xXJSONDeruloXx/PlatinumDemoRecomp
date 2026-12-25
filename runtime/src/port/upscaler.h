@@ -7,6 +7,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
@@ -20,7 +21,7 @@ class Scheduler;
 namespace Port {
 
 /// An image and what an upscaler has to know about it. Inputs are in the layout for reading in
-/// shaders, the output is in the general layout.
+/// shaders, the output is in the general layout. A frame may use only the top left part.
 struct UpscalerImage {
     vk::Image image;
     vk::ImageView view;
@@ -33,6 +34,8 @@ struct UpscalerFrame {
     UpscalerImage depth;
     UpscalerImage motion; ///< To where a pixel was a frame earlier, in pixels.
     UpscalerImage output;
+    vk::Extent2D render_size; ///< The part of the inputs that is in use.
+    vk::Extent2D output_size; ///< And that of the output.
     std::array<float, 2> jitter; ///< How far the scene is moved for this frame, in pixels.
     float seconds;               ///< Since the previous frame.
     float near_plane;
@@ -85,8 +88,10 @@ public:
     void KeepInputs(vk::ImageView depth, vk::ImageView velocity, vk::Extent2D size,
                     std::span<const float, 52> constants);
 
-    /// Upscales the finished scene. Returns nothing when there are no inputs for this frame.
-    vk::ImageView Upscale(const UpscalerImage& color, vk::Extent2D output_size);
+    /// Upscales the finished scene, which `view_format` is read as. Returns nothing when there are
+    /// no inputs for this frame.
+    vk::ImageView Upscale(const UpscalerImage& scene, vk::Format view_format,
+                          vk::Extent2D output_size);
 
 private:
     struct OwnImage {
@@ -103,7 +108,9 @@ private:
     void CreatePipelines();
     vk::Pipeline ScenePipeline();
     OwnImage CreateImage(vk::Format format, vk::Extent2D size, const char* name);
+    void Reserve(OwnImage& image, vk::Format format, vk::Extent2D size, const char* name);
     void Barrier(vk::ImageLayout from, vk::ImageLayout to, std::span<const vk::Image> images);
+    void Copy(vk::Image from, vk::Image to, vk::Extent2D size);
 
     const Vulkan::Instance& instance;
     Vulkan::Scheduler& scheduler;
@@ -119,10 +126,18 @@ private:
     vk::UniquePipelineLayout scene_layout;
     vk::UniquePipeline scene_pipeline;
 
+    // DLSS keeps handles to the views of all images it has seen, and mistakes a new view for an old
+    // one when Vulkan gives it the same number. So it only sees these, and they stay for as long as
+    // the backend does.
+    OwnImage color;
     OwnImage motion;
     OwnImage depth;
     OwnImage output;
-    bool images_are_new{};
+    std::vector<OwnImage> outgrown;
+
+    OwnImage enlarged; ///< The result when the scene is larger than the output of the game.
+    vk::Extent2D render_size{};
+    vk::Extent2D last_output_size{};
 
     bool has_inputs{};
     bool reset{true};

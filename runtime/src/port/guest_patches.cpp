@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_messagebox.h>
 #include <SDL3/SDL_video.h>
+#include <xbyak/xbyak.h>
 
 #include "common/alignment.h"
 #include "common/logging/log.h"
@@ -20,9 +22,11 @@ namespace Port {
 namespace {
 
 // The function at 0x392320 fills the engine's graphics settings: the size of the scene at the
-// start, the largest and the smallest size of the scene. The smallest height is a start-up option
-// (the options themselves were compiled out of the demo) and its width comes from an aspect ratio
-// constant that nothing else reads.
+// start, the largest and the smallest size of the scene. Some buffers keep the size they need at
+// the start, and a larger scene later loses the GPU. So the engine starts with the largest size and
+// shrinks before the first frame. The smallest height is a start-up option (the options themselves
+// were compiled out of the demo) and its width comes from an aspect ratio constant that nothing
+// else reads.
 //
 //   392411  mov dword [rbp-98h], 1920     width at the start
 //   39241b  mov dword [rbp-90h], 1920     largest width
@@ -39,10 +43,61 @@ constexpr u32 LoadSmallestHeight = 0x3923e6;
 constexpr u32 LoadAnisotropy = 0x392439;
 constexpr u32 AspectConstant = 0x2cc8b7c;
 
-// When the largest and the smallest size differ, 0x23068d0 looks at the time the console's GPU took
-// for a frame and moves the size of the scene between them in steps of 32 pixels. Every step makes
-// all render targets anew. The port keeps the size that was asked for.
-constexpr u32 AdaptSceneSize = 0x23068d0; // push rbp; mov rbp, rsp
+// In each frame 0x23068d0 looks at the time the console's GPU took and moves the size of the scene
+// between the largest and the smallest one, in steps of 32 pixels. Every step makes all render
+// targets anew. The port decides on the size itself and only keeps the part that changes it.
+//
+//   2306a05                               changes the size to r14d x r15d, with a step in ecx
+//   2306ac0                               the end
+constexpr u32 AdaptSceneSize = 0x23068d0;
+constexpr u32 ChooseSceneSize = 0x23068de; // Everything is saved and the stack is aligned here.
+constexpr u32 ChangeSceneSize = 0x2306a05;
+constexpr u32 KeepSceneSize = 0x2306ac0;
+constexpr std::array<u8, 34> AdaptOriginal{
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
+    0x53, 0x50, 0x48, 0x89, 0xfb, 0x8b, 0x73, 0x18, 0x44, 0x8b, 0x4b, 0x1c,
+    0x8b, 0x7b, 0x20, 0x44, 0x8b, 0x73, 0x28, 0x8b, 0x43, 0x24};
+
+/// Returns the size the scene should get, with the height in the upper half, or 0 to keep it.
+u64 PS4_SYSV_ABI NewSceneSize(u32 width, u32 height) {
+    using Clock = std::chrono::steady_clock;
+    static Settings::Size wanted{};
+    static Clock::time_point wanted_since{};
+    const auto size = SceneSize();
+    const auto now = Clock::now();
+    if (size.width != wanted.width || size.height != wanted.height) {
+        // The first change comes before anything is drawn, so it doesn't wait.
+        wanted_since = wanted.width ? now : Clock::time_point{};
+        wanted = size;
+    }
+    // While the player moves the slider, wait for where it stops.
+    if ((static_cast<u32>(size.width) == width && static_cast<u32>(size.height) == height) ||
+        now - wanted_since < std::chrono::milliseconds{250}) {
+        return 0;
+    }
+    LOG_INFO(Render, "The scene changes from {}x{} to {}x{}", width, height, size.width,
+             size.height);
+    return static_cast<u64>(size.height) << 32 | static_cast<u32>(size.width);
+}
+
+struct SceneSizeCode : Xbyak::CodeGenerator {
+    explicit SceneSizeCode(const Patcher& patcher)
+        : CodeGenerator{ChangeSceneSize - ChooseSceneSize,
+                        reinterpret_cast<void*>(patcher.Address(ChooseSceneSize))} {
+        mov(rbx, rdi);
+        mov(edi, ptr[rbx + 0x18]);
+        mov(esi, ptr[rbx + 0x1c]);
+        mov(rax, reinterpret_cast<u64>(&NewSceneSize));
+        call(rax);
+        test(rax, rax);
+        jz(reinterpret_cast<const void*>(patcher.Address(KeepSceneSize)));
+        mov(r14d, eax);
+        shr(rax, 32);
+        mov(r15d, eax);
+        xor_(ecx, ecx);
+        jmp(reinterpret_cast<const void*>(patcher.Address(ChangeSceneSize)));
+    }
+};
 
 // The picture is shown in one of the 30 video modes listed at 0x310e420, which the game looks up by
 // height and 16:9 width. Number 10 is 1920x1080: it gets the new size and is always picked.
@@ -129,12 +184,12 @@ constexpr std::array SceneAreas{
     Constant<u32>{0x23e9bb2, 4096, 16384}, // mov dword [3aba8b4h], 4096
 };
 
-/// Bytes of render target memory the engine needs for this picture.
+/// Bytes of render target memory the engine needs for this picture, at any render scale.
 u64 PoolSize(const Settings& settings, Settings::Size output) {
     constexpr u64 console_pixels = 1920 * 1080;
     constexpr u64 rounding_loss = 64_MB; // Blocks of 1 MB waste more than blocks of 256 KB.
     const u64 output_pixels = u64(output.width) * output.height;
-    const auto scene = settings.RenderSize(output);
+    const auto scene = Settings::LargestRenderSize(output);
     const u64 scene_pixels = u64(scene.width) * scene.height;
     const u64 pixels = std::max(output_pixels, scene_pixels);
     if (pixels <= console_pixels) {
@@ -168,8 +223,7 @@ bool IsKnownVersion(const Patcher& patcher) {
     constexpr std::array<u8, 3> vblanks{0x83, 0xf8, 0x32};
     constexpr std::array<u8, 2> stretch{0x7d, 0x13};
     constexpr std::array<u8, 2> rounding{0x7e, 0x32};
-    constexpr std::array<u8, 4> function{0x55, 0x48, 0x89, 0xe5};
-    return patcher.Holds(SceneWidth, scene_size) && patcher.Holds(AdaptSceneSize, function) &&
+    return patcher.Holds(SceneWidth, scene_size) && patcher.Holds(AdaptSceneSize, AdaptOriginal) &&
            patcher.Holds(CompareVblanks, vblanks) && patcher.Holds(SkipStretch, stretch) &&
            patcher.Holds(SkipRounding, rounding) &&
            patcher.Holds(LoadSmallestHeight, smallest_height) &&
@@ -214,21 +268,21 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
 
     const Settings::Size output = settings.Output(monitor);
     const Settings::Size scene = settings.RenderSize(output);
+    const Settings::Size largest = Settings::LargestRenderSize(output);
     GetStartSettings() = {settings, output};
     constexpr u32 immediate = 6; // Offset of the value inside `mov dword [rbp+disp32], imm32`.
-    patcher.Write(SceneWidth + immediate, static_cast<u32>(scene.width));
-    patcher.Write(LargestSceneWidth + immediate, static_cast<u32>(scene.width));
-    patcher.Write(SceneHeight + immediate, static_cast<u32>(scene.height));
-    patcher.Write(LargestSceneHeight + immediate, static_cast<u32>(scene.height));
-    constexpr u8 return_at_once = 0xc3;
-    patcher.Write(AdaptSceneSize, return_at_once);
+    patcher.Write(SceneWidth + immediate, static_cast<u32>(largest.width));
+    patcher.Write(LargestSceneWidth + immediate, static_cast<u32>(largest.width));
+    patcher.Write(SceneHeight + immediate, static_cast<u32>(largest.height));
+    patcher.Write(LargestSceneHeight + immediate, static_cast<u32>(largest.height));
+    const SceneSizeCode scene_size{patcher};
     patcher.Write(FullHdMode,
                   VideoMode{static_cast<u32>(output.width), static_cast<u32>(output.height), 2});
     patcher.Write(FindMode, FindModeFixed);
     ScaleInterface(patcher, output);
     AttachMouseToCamera(patcher);
     patcher.LoadEcx(LoadSmallestHeight, static_cast<u32>(scene.height));
-    patcher.LoadEcx(LoadAnisotropy, static_cast<u32>(settings.anisotropy));
+    patcher.LoadEcx(LoadAnisotropy, 16); // The setting is applied to the samplers.
     patcher.Write(AspectConstant, output.Aspect());
     for (const auto& area : SceneAreas) {
         patcher.Write(area.address, area.replacement);

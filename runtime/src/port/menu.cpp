@@ -512,7 +512,7 @@ private:
         Slider("Render scale", settings.render_scale, 25, 200, 5,
                fmt::format("{} %  ({})", settings.render_scale, Name(scene)),
                "Size the 3D scene is drawn at. Less is faster, and DLSS or FSR restores the "
-               "detail. More is sharper. Applies after a restart.");
+               "detail. More is sharper.");
 
         Choice("Upscaling and antialiasing", settings.upscaler,
                {"Automatic", "NVIDIA DLSS", "AMD FSR", "Game's own"},
@@ -523,7 +523,7 @@ private:
         int level = static_cast<int>(std::ranges::lower_bound(levels, settings.anisotropy) -
                                      levels.begin());
         if (Choice("Anisotropic filtering", level, {"Off", "2x", "4x", "8x", "16x"},
-                   "Keeps the ground sharp in the distance. Applies after a restart.")) {
+                   "Keeps the ground sharp in the distance.")) {
             settings.anisotropy = levels[level];
         }
         DrawRestart();
@@ -607,12 +607,10 @@ private:
         const auto& settings = GetSettings();
         const auto& started_with = GetStartSettings().settings;
         if (settings.output_width == started_with.output_width &&
-            settings.output_height == started_with.output_height &&
-            settings.render_scale == started_with.render_scale &&
-            settings.anisotropy == started_with.anisotropy) {
+            settings.output_height == started_with.output_height) {
             return;
         }
-        Note(Warning, "The new picture settings apply when the game starts again.");
+        Note(Warning, "The new resolution applies when the game starts again.");
         if (Button("Restart the game now", "Progress since the last save is lost.")) {
             RestartGame();
         }
@@ -716,6 +714,17 @@ bool Menu::HandleEvent(SDL_Event& event) {
         event.gaxis.value = 0;
         return false;
     case SDL_EVENT_KEY_DOWN:
+        if (!event.key.windowID) {
+            // Keys that the test harness sends while another window is in front.
+            event.key.windowID = SDL_GetWindowID(window);
+        }
+        ImGui::Core::ProcessEvent(&event);
+        return true;
+    case SDL_EVENT_KEY_UP:
+        if (!event.key.windowID) {
+            event.key.windowID = SDL_GetWindowID(window);
+        }
+        return false;
     case SDL_EVENT_TEXT_INPUT:
     case SDL_EVENT_MOUSE_MOTION:
     case SDL_EVENT_MOUSE_WHEEL:

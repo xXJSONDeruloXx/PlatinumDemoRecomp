@@ -71,7 +71,8 @@ Settings::Size Settings::Output(Size monitor) const {
 
 Settings::Size Settings::RenderSize(Size output) const {
     // Even sizes only: the engine makes half resolution targets from this.
-    const int height = std::clamp(output.height * render_scale / 100, MinHeight, MaxHeight) & ~1;
+    const int most = static_cast<int>(std::sqrt(MaxScenePixels / output.Aspect()));
+    const int height = std::clamp(output.height * render_scale / 100, MinHeight, most) & ~1;
     const int width = static_cast<int>(std::lround(height * output.Aspect())) & ~1;
     return {width, height};
 }
@@ -140,12 +141,22 @@ StartSettings& GetStartSettings() {
     return start;
 }
 
+Settings::Size Settings::LargestRenderSize(Size output) {
+    Settings largest;
+    largest.render_scale = 200;
+    return largest.RenderSize(output);
+}
+
+Settings::Size SceneSize() {
+    return GetSettings().RenderSize(GetStartSettings().output);
+}
+
 float TextureLodBias() {
-    const auto& settings = GetStartSettings().settings;
-    if (settings.upscaler == Settings::UpscalerGame) {
+    if (GetSettings().upscaler == Settings::UpscalerGame) {
         return 0.0f;
     }
-    return std::min(0.0f, std::log2(static_cast<float>(settings.render_scale) / 100.0f));
+    const auto output_height = static_cast<float>(GetStartSettings().output.height);
+    return std::min(0.0f, std::log2(static_cast<float>(SceneSize().height) / output_height));
 }
 
 static std::filesystem::path SettingsFile() {

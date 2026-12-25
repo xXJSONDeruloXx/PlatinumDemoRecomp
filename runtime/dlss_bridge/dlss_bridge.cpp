@@ -119,6 +119,7 @@ EXPORT uint32_t DlssBridgeResize(VkCommandBuffer commands, uint32_t render_width
     create.Feature.InTargetWidth = output_width;
     create.Feature.InTargetHeight = output_height;
     create.Feature.InPerfQualityValue = Quality(render_height, output_height);
+    create.InEnableOutputSubrects = true;
     create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
     return Status(
         NGX_VULKAN_CREATE_DLSS_EXT1(device, commands, 1, 1, &feature, parameters, &create));
@@ -136,7 +137,7 @@ EXPORT uint32_t DlssBridgeEvaluate(VkCommandBuffer commands, const DlssBridgeFra
     evaluate.pInMotionVectors = &motion;
     evaluate.InJitterOffsetX = frame->jitter_x;
     evaluate.InJitterOffsetY = frame->jitter_y;
-    evaluate.InRenderSubrectDimensions = {frame->color.width, frame->color.height};
+    evaluate.InRenderSubrectDimensions = {frame->render_width, frame->render_height};
     evaluate.InReset = frame->reset;
     evaluate.InMVScaleX = 1.0f;
     evaluate.InMVScaleY = 1.0f;
