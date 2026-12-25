@@ -54,7 +54,7 @@ Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sample
         .addressModeW = LiverpoolToVK::ClampMode(sampler.clamp_z),
         .mipLodBias =
             std::min(sampler.LodBias() +
-                         (anisotropy_enable ? Port::GetSettings().TextureLodBias() : 0.0f),
+                         (anisotropy_enable ? Port::TextureLodBias() : 0.0f),
                      instance.MaxSamplerLodBias()),
         .anisotropyEnable = anisotropy_enable,
         .maxAnisotropy = max_anisotropy,

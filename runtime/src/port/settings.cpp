@@ -6,6 +6,8 @@
 #include <fstream>
 #include <string_view>
 
+#include "common/logging/log.h"
+#include "common/path_util.h"
 #include "port/settings.h"
 
 namespace Port {
@@ -23,6 +25,8 @@ void VisitAll(Self& self, Visitor&& visit) {
     visit("render_scale", self.render_scale);
     visit("anisotropy", self.anisotropy);
     visit("upscaler", self.upscaler);
+    visit("fullscreen", self.fullscreen);
+    visit("vsync", self.vsync);
     visit("fps_limit", self.fps_limit);
     visit("mouse_sensitivity", self.mouse_sensitivity);
     visit("mouse_invert_y", self.mouse_invert_y);
@@ -66,10 +70,6 @@ Settings::Size Settings::RenderSize(Size output) const {
     return {width, height};
 }
 
-float Settings::TextureLodBias() const {
-    return upscaler == UpscalerGame ? 0.0f : std::min(0.0f, std::log2(render_scale / 100.0f));
-}
-
 void Settings::Clamp() {
     if (output_width < 640 || output_width > 7680 || output_height < MinHeight ||
         output_height > MaxHeight) {
@@ -80,6 +80,7 @@ void Settings::Clamp() {
     render_scale = std::clamp(render_scale, 25, 200);
     anisotropy = std::clamp(anisotropy, 1, 16);
     upscaler = std::clamp<int>(upscaler, UpscalerAuto, UpscalerGame);
+    vsync = std::clamp<int>(vsync, VsyncOff, VsyncFast);
     fps_limit = std::clamp(fps_limit, 30, 360);
     mouse_sensitivity =
         std::isfinite(mouse_sensitivity) ? std::clamp(mouse_sensitivity, 0.05f, 10.0f) : 1.0f;
@@ -125,6 +126,33 @@ bool Settings::Save(const std::filesystem::path& file) const {
 Settings& GetSettings() {
     static Settings settings;
     return settings;
+}
+
+StartSettings& GetStartSettings() {
+    static StartSettings start;
+    return start;
+}
+
+float TextureLodBias() {
+    const auto& settings = GetStartSettings().settings;
+    if (settings.upscaler == Settings::UpscalerGame) {
+        return 0.0f;
+    }
+    return std::min(0.0f, std::log2(static_cast<float>(settings.render_scale) / 100.0f));
+}
+
+static std::filesystem::path SettingsFile() {
+    return Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "port.ini";
+}
+
+void LoadSettings() {
+    GetSettings().Load(SettingsFile());
+}
+
+void SaveSettings() {
+    if (!GetSettings().Save(SettingsFile())) {
+        LOG_ERROR(Common, "Cannot write port.ini");
+    }
 }
 
 } // namespace Port

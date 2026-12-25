@@ -40,6 +40,11 @@ public:
         Write(address, code);
     }
 
+    /// Where a part of the image is in memory.
+    VAddr Address(u32 address) const {
+        return base + address;
+    }
+
 private:
     VAddr base;
     u64 size;

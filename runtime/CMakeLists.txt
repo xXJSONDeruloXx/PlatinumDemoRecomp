@@ -928,12 +928,18 @@ set(COMMON src/common/logging/classes.cpp
            src/common/scm_rev.h
            src/common/key_manager.cpp
            src/common/key_manager.h
+           src/port/camera_patch.cpp
+           src/port/camera_patch.h
            src/port/guest_patcher.h
            src/port/guest_patches.cpp
            src/port/guest_patches.h
            src/port/interface_patch.cpp
            src/port/interface_patch.h
            src/port/library.h
+           src/port/menu.cpp
+           src/port/menu.h
+           src/port/mouse.cpp
+           src/port/mouse.h
            src/port/settings.cpp
            src/port/settings.h
            src/port/upscaler.cpp

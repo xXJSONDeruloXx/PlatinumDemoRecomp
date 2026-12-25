@@ -7,6 +7,7 @@
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
 #include "imgui/renderer/imgui_core.h"
+#include "port/settings.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
@@ -21,8 +22,6 @@ static constexpr vk::SurfaceFormatKHR SURFACE_FORMAT_HDR = {
 Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& window_)
     : instance{instance_}, window{window_}, surface{CreateSurface(instance.GetInstance(), window)} {
     FindPresentFormat();
-    FindPresentMode();
-
     Create(window.GetWidth(), window.GetHeight());
     ImGui::Core::Initialize(instance, window, image_count, surface_format.format);
 }
@@ -39,6 +38,7 @@ void Swapchain::Create(u32 width_, u32 height_) {
 
     Destroy();
 
+    FindPresentMode();
     SetSurfaceProperties();
 
     const std::array queue_family_indices = {
@@ -103,6 +103,10 @@ void Swapchain::SetHDR(bool hdr) {
 }
 
 bool Swapchain::AcquireNextImage() {
+    if (vsync != Port::GetSettings().vsync) {
+        needs_recreation = true;
+        return false;
+    }
     vk::Device device = instance.GetDevice();
     vk::Result result =
         device.acquireNextImageKHR(swapchain, std::numeric_limits<u64>::max(),
@@ -198,17 +202,17 @@ void Swapchain::FindPresentMode() {
         return;
     }
 
-    const auto requested_mode = EmulatorSettings.GetPresentMode();
-    if (requested_mode == "Mailbox") {
-        present_mode = vk::PresentModeKHR::eMailbox;
-    } else if (requested_mode == "Fifo") {
-        present_mode = vk::PresentModeKHR::eFifo;
-    } else if (requested_mode == "Immediate") {
+    vsync = Port::GetSettings().vsync;
+    switch (vsync) {
+    case Port::Settings::VsyncOff:
         present_mode = vk::PresentModeKHR::eImmediate;
-    } else {
-        LOG_ERROR(Render_Vulkan, "Unknown present mode {}, defaulting to Mailbox.",
-                  EmulatorSettings.GetPresentMode());
+        break;
+    case Port::Settings::VsyncOn:
+        present_mode = vk::PresentModeKHR::eFifo;
+        break;
+    default:
         present_mode = vk::PresentModeKHR::eMailbox;
+        break;
     }
 
     if (std::ranges::find(modes, present_mode) == modes.cend()) {

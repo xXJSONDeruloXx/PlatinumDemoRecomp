@@ -25,7 +25,14 @@ struct Settings {
     };
     int upscaler = UpscalerAuto;
 
-    // Frame rate.
+    // Display. These can change while playing.
+    bool fullscreen = true;
+    enum VsyncKind {
+        VsyncOff,
+        VsyncOn,
+        VsyncFast, ///< No tearing and no waiting: the monitor shows the newest finished picture.
+    };
+    int vsync = VsyncFast;
     int fps_limit = 60; ///< 30 is the pace of the console.
 
     // Mouse camera.
@@ -48,9 +55,6 @@ struct Settings {
     /// Height the 3D scene is drawn at. The engine derives the width from the aspect ratio.
     Size RenderSize(Size output) const;
 
-    /// Upscalers expect textures as sharp as they would be at the size of the output.
-    float TextureLodBias() const;
-
     /// Puts every value back into the range the game and runtime can handle.
     void Clamp();
 
@@ -59,5 +63,19 @@ struct Settings {
 };
 
 Settings& GetSettings();
+
+/// The settings that the running game was started with. Some changes need a new start.
+struct StartSettings {
+    Settings settings;
+    Settings::Size output; ///< Size of the finished picture.
+};
+StartSettings& GetStartSettings();
+
+/// Upscalers expect textures as sharp as they would be at the size of the output.
+float TextureLodBias();
+
+/// Reads or writes port.ini in the user folder.
+void LoadSettings();
+void SaveSettings();
 
 } // namespace Port

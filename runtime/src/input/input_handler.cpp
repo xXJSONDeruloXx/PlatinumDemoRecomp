@@ -54,34 +54,35 @@ constexpr std::string_view GetDefaultGlobalConfig() {
 }
 
 constexpr std::string_view GetDefaultInputConfig() {
-    return R"(#Feeling lost? Check out the Help section!
+    return R"(# One line for each binding: button of the controller = key. A button can have several lines.
 
-# Keyboard bindings
+# Keyboard and mouse. The mouse turns the camera by itself; its speed is in the menu (F1).
 
-triangle = kp8
-circle = kp6
-cross = kp2
-square = kp4
-# Alternatives for users without a keypad
-triangle = c
-circle = b
-cross = n
-square = v
+cross = space
+cross = enter
+circle = leftbutton
+circle = backspace
+square = rightbutton
+triangle = f
 
 l1 = q
-r1 = u
-l2 = e
-r2 = o
-l3 = x
-r3 = m
+r1 = r
+l2 = lctrl
+r2 = e
+l3 = lshift
+r3 = middlebutton
 
-options = enter
-touchpad_center = space
+options = escape
+touchpad_center = tab
 
 pad_up = up
+pad_right = right
 pad_down = down
 pad_left = left
-pad_right = right
+pad_up = 1
+pad_right = 2
+pad_down = 3
+pad_left = 4
 
 axis_left_x_minus = a
 axis_left_x_plus = d

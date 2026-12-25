@@ -338,11 +338,11 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {
-    // The game asks for a new picture on every second vblank, which is 30 FPS on the console. Above
-    // that it gets one on every vblank, and the vblanks come at the chosen rate.
-    const int fps_limit = Port::GetSettings().fps_limit;
-    const bool every_vblank = fps_limit > 30;
-    const std::chrono::nanoseconds vblank_period(1000000000 / (every_vblank ? fps_limit : 60));
+    // The game asks for a new picture on every second vblank, which is 30 FPS on the console. The
+    // port gives it one on every vblank, and the vblanks come at the chosen rate.
+    int fps_limit = Port::GetSettings().fps_limit;
+    const auto period = [&] { return std::chrono::nanoseconds(1000000000 / fps_limit); };
+    const std::chrono::nanoseconds vblank_period = period();
     u64 flips = 0;
     auto measured_from = std::chrono::steady_clock::now();
 
@@ -362,6 +362,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     };
 
     while (!token.stop_requested()) {
+        if (const int wanted = Port::GetSettings().fps_limit; wanted != fps_limit) {
+            fps_limit = wanted;
+            timer = Common::AccurateTimer{period()};
+        }
         timer.Start();
 
         if (DebugState.IsGuestThreadsPaused()) {
@@ -372,7 +376,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 
         // Check if it's time to take a request.
         auto& vblank_status = main_port.vblank_status;
-        if (every_vblank || vblank_status.count % (main_port.flip_rate + 1) == 0) {
+        {
             const auto request = receive_request();
             if (!request) {
                 if (timer.GetTotalWait().count() < 0) { // Dont draw too fast

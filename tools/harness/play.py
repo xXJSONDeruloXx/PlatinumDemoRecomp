@@ -51,6 +51,7 @@ def main():
         group, _, name = path.partition(".")
         config.setdefault(group, {})[name] = value(text)
     config_file.write_text(json.dumps(config, indent=2), "utf-8")
+    args.port.insert(0, "fullscreen=false")  # A later one wins.
     if args.port:
         (user / "port.ini").write_text("\n".join(args.port) + "\n", "utf-8")
 

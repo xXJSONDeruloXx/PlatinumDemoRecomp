@@ -44,8 +44,10 @@ user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, w
 
 PW_CLIENTONLY_FULLCONTENT = 3
 WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
+WM_MOTION, WM_BUTTON = 0x8000 + 77, 0x8000 + 78  # Messages of the port, see runtime/src/port/mouse.cpp.
+BUTTONS = {"lmb": 1, "mmb": 2, "rmb": 3}
 VK = {"enter": 0x0D, "esc": 0x1B, "space": 0x20, "tab": 0x09, "backspace": 0x08, "shift": 0x10,
-      "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "insert": 0x2D, "f10": 0x79, "f12": 0x7B}
+      "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "insert": 0x2D, "f1": 0x70, "f10": 0x79, "f12": 0x7B}
 EXTENDED = {"left", "up", "right", "down", "insert"}
 
 
@@ -103,7 +105,14 @@ def capture(hwnd):
     return Image.frombuffer("RGB", (w, h), data, "raw", "BGRX", 0, 1).copy() if ok else None
 
 
+def send_motion(hwnd, x, y):
+    user32.PostMessageW(hwnd, WM_MOTION, x & 0xFFFFFFFF, y)
+
+
 def send_key(hwnd, name, down):
+    if name in BUTTONS:
+        user32.PostMessageW(hwnd, WM_BUTTON, BUTTONS[name], int(down))
+        return
     vk = VK.get(name) or ord(name.upper())
     lparam = 1 | (user32.MapVirtualKeyW(vk, 0) << 16) | ((name in EXTENDED) << 24)
     user32.PostMessageW(hwnd, WM_KEYDOWN if down else WM_KEYUP, vk, lparam if down else lparam | 0xC0000000)
@@ -146,6 +155,9 @@ def main():
                 for line in lines[obeyed:]:
                     if line == "quit":
                         leaving = True
+                    elif line.startswith("mouse "):
+                        if hwnd:
+                            send_motion(hwnd, *map(int, line.split()[1:]))
                     elif line.startswith("shot "):
                         image = capture(hwnd) if hwnd else None
                         if image:

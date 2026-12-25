@@ -28,6 +28,8 @@
 #include "input/controller.h"
 #include "input/input_handler.h"
 #include "input/input_mouse.h"
+#include "port/menu.h"
+#include "port/settings.h"
 #include "sdl_window.h"
 #include "video_core/renderdoc.h"
 
@@ -99,7 +101,7 @@ static Uint32 SDLCALL PollControllerLightColour(void* userdata, SDL_TimerID time
 WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controllers_,
                      std::string_view window_title)
     : width{width_}, height{height_}, controllers{*controllers_} {
-    if (!SDL_SetHint(SDL_HINT_APP_NAME, "shadPS4")) {
+    if (!SDL_SetHint(SDL_HINT_APP_NAME, "Platinum Demo Recomp")) {
         UNREACHABLE_MSG("Failed to set SDL window hint: {}", SDL_GetError());
     }
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -126,8 +128,8 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
     // Creating the window directly in fullscreen avoids a visible windowed -> fullscreen
     // transition on startup. SDL sizes the window to the display and keeps the requested
     // width/height as the windowed size to restore when leaving fullscreen.
-    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN,
-                           EmulatorSettings.IsFullScreen());
+    const bool fullscreen = Port::GetSettings().fullscreen;
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, fullscreen);
     window = SDL_CreateWindowWithProperties(props);
     SDL_DestroyProperties(props);
     if (window == nullptr) {
@@ -151,7 +153,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
         SDL_SetWindowFullscreenMode(
             window, EmulatorSettings.GetFullScreenMode() == "Fullscreen" ? displayMode : NULL);
     }
-    SDL_SetWindowFullscreen(window, EmulatorSettings.IsFullScreen());
+    SDL_SetWindowFullscreen(window, fullscreen);
     SDL_SyncWindow(window);
     // The window geometry is only final once the fullscreen transition has settled; refresh
     // the cached size so the first swapchain and the splashscreen use the real drawable size.
@@ -213,6 +215,9 @@ void WindowSDL::WaitEvent() {
     }
     controllers.FlushPendingNotifications();
 
+    if (Port::Menu::HandleEvent(event)) {
+        return;
+    }
     if (Libraries::Ime::ProcessImeKeyboardEvent(event)) {
         return;
     }
@@ -269,11 +274,10 @@ void WindowSDL::WaitEvent() {
         Overlay::ToggleQuitWindow();
         break;
     case SDL_EVENT_TOGGLE_FULLSCREEN: {
-        if (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) {
-            SDL_SetWindowFullscreen(window, 0);
-        } else {
-            SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN);
-        }
+        auto& fullscreen = Port::GetSettings().fullscreen;
+        fullscreen = !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
+        SDL_SetWindowFullscreen(window, fullscreen);
+        Port::SaveSettings();
         break;
     }
     case SDL_EVENT_TOGGLE_PAUSE:
@@ -289,7 +293,8 @@ void WindowSDL::WaitEvent() {
         UNREACHABLE_MSG("todo");
         break;
     case SDL_EVENT_TOGGLE_SIMPLE_FPS:
-        Overlay::ToggleSimpleFps();
+        Port::GetSettings().show_fps = !Port::GetSettings().show_fps;
+        Port::SaveSettings();
         break;
     case SDL_EVENT_TOGGLE_FRIENDS:
         ImGui::Friends::Toggle();

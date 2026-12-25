@@ -8,6 +8,7 @@
 
 #include "common/alignment.h"
 #include "common/logging/log.h"
+#include "port/camera_patch.h"
 #include "port/guest_patcher.h"
 #include "port/guest_patches.h"
 #include "port/interface_patch.h"
@@ -147,6 +148,7 @@ bool IsKnownVersion(const Patcher& patcher) {
     };
     if (!patcher.HoldsValue(FullHdMode, FullHd) ||
         !patcher.HoldsValue(FindMode, FindModeOriginal) || !IsKnownInterface(patcher) ||
+        !IsKnownCamera(patcher) ||
         !patcher.HoldsValue(LoadPoolSize + 1, OriginalPoolSize) ||
         !std::ranges::all_of(PoolBlockMasks, is_original) ||
         !std::ranges::all_of(PoolBlockShifts, is_original) ||
@@ -200,6 +202,7 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
 
     const Settings::Size output = settings.Output(monitor);
     const Settings::Size scene = settings.RenderSize(output);
+    GetStartSettings() = {settings, output};
     constexpr u32 immediate = 6; // Offset of the value inside `mov dword [rbp+disp32], imm32`.
     patcher.Write(SceneWidth + immediate, static_cast<u32>(scene.width));
     patcher.Write(LargestSceneWidth + immediate, static_cast<u32>(scene.width));
@@ -211,6 +214,7 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
                   VideoMode{static_cast<u32>(output.width), static_cast<u32>(output.height), 2});
     patcher.Write(FindMode, FindModeFixed);
     ScaleInterface(patcher, output);
+    AttachMouseToCamera(patcher);
     patcher.LoadEcx(LoadSmallestHeight, static_cast<u32>(scene.height));
     patcher.LoadEcx(LoadAnisotropy, static_cast<u32>(settings.anisotropy));
     patcher.Write(AspectConstant, output.Aspect());
@@ -227,12 +231,10 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
             patcher.Write(shift.address, shift.replacement);
         }
     }
-    if (settings.fps_limit > 30) {
-        constexpr u8 jump_always = 0xeb;
-        patcher.Write(CompareVblanks + 2, u8{0});
-        patcher.Write(SkipStretch, jump_always);
-        patcher.Write(SkipRounding, jump_always);
-    }
+    constexpr u8 jump_always = 0xeb;
+    patcher.Write(CompareVblanks + 2, u8{0});
+    patcher.Write(SkipStretch, jump_always);
+    patcher.Write(SkipRounding, jump_always);
     LOG_INFO(Loader, "Output {}x{}, scene {}x{}, anisotropic filtering {}x, render targets {} MB",
              output.width, output.height, scene.width, scene.height, settings.anisotropy,
              pool_size / 1_MB);
