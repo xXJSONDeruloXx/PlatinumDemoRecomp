@@ -16,24 +16,30 @@ namespace Port {
 
 namespace {
 
-// The function at 0x392320 fills the engine's graphics settings: the output size twice, the render
-// height from a start-up option (the options themselves were compiled out of the demo) and the
-// render width from that height and an aspect ratio constant that nothing else reads.
+// The function at 0x392320 fills the engine's graphics settings: the size of the scene at the
+// start, the largest and the smallest size of the scene. The smallest height is a start-up option
+// (the options themselves were compiled out of the demo) and its width comes from an aspect ratio
+// constant that nothing else reads.
 //
-//   392411  mov dword [rbp-98h], 1920     output width
-//   39241b  mov dword [rbp-90h], 1920
-//   392425  mov dword [rbp-94h], 1080     output height
-//   39242f  mov dword [rbp-8Ch], 1080
-//   3923e6  mov ecx, [r15+108h]           render height
+//   392411  mov dword [rbp-98h], 1920     width at the start
+//   39241b  mov dword [rbp-90h], 1920     largest width
+//   392425  mov dword [rbp-94h], 1080     height at the start
+//   39242f  mov dword [rbp-8Ch], 1080     largest height
+//   3923e6  mov ecx, [r15+108h]           smallest height
 //   392439  mov ecx, [r15+10Ch]           anisotropic filtering
 //   2cc8b7c float 16/9
-constexpr u32 OutputWidthA = 0x392411;
-constexpr u32 OutputWidthB = 0x39241b;
-constexpr u32 OutputHeightA = 0x392425;
-constexpr u32 OutputHeightB = 0x39242f;
-constexpr u32 LoadRenderHeight = 0x3923e6;
+constexpr u32 SceneWidth = 0x392411;
+constexpr u32 LargestSceneWidth = 0x39241b;
+constexpr u32 SceneHeight = 0x392425;
+constexpr u32 LargestSceneHeight = 0x39242f;
+constexpr u32 LoadSmallestHeight = 0x3923e6;
 constexpr u32 LoadAnisotropy = 0x392439;
 constexpr u32 AspectConstant = 0x2cc8b7c;
+
+// When the largest and the smallest size differ, 0x23068d0 looks at the time the console's GPU took
+// for a frame and moves the size of the scene between them in steps of 32 pixels. Every step makes
+// all render targets anew. The port keeps the size that was asked for.
+constexpr u32 AdaptSceneSize = 0x23068d0; // push rbp; mov rbp, rsp
 
 // The picture is shown in one of the 30 video modes listed at 0x310e420, which the game looks up by
 // height and 16:9 width. Number 10 is 1920x1080: it gets the new size and is always picked.
@@ -106,11 +112,12 @@ constexpr std::array PoolBlockShifts{
 };
 
 /// Bytes of render target memory the engine needs for this picture.
-u64 PoolSize(Settings::Size output, int render_height) {
+u64 PoolSize(const Settings& settings, Settings::Size output) {
     constexpr u64 console_pixels = 1920 * 1080;
     constexpr u64 rounding_loss = 64_MB; // Blocks of 1 MB waste more than blocks of 256 KB.
     const u64 output_pixels = u64(output.width) * output.height;
-    const u64 scene_pixels = u64(render_height * output.Aspect()) * render_height;
+    const auto scene = settings.RenderSize(output);
+    const u64 scene_pixels = u64(scene.width) * scene.height;
     const u64 pixels = std::max(output_pixels, scene_pixels);
     if (pixels <= console_pixels) {
         return OriginalPoolSize;
@@ -130,20 +137,22 @@ bool IsKnownVersion(const Patcher& patcher) {
         !std::ranges::all_of(PoolBlockShifts, is_original)) {
         return false;
     }
-    constexpr std::array<u8, 40> output_size{
+    constexpr std::array<u8, 40> scene_size{
         0xc7, 0x85, 0x68, 0xff, 0xff, 0xff, 0x80, 0x07, 0x00, 0x00, //
         0xc7, 0x85, 0x70, 0xff, 0xff, 0xff, 0x80, 0x07, 0x00, 0x00, //
         0xc7, 0x85, 0x6c, 0xff, 0xff, 0xff, 0x38, 0x04, 0x00, 0x00, //
         0xc7, 0x85, 0x74, 0xff, 0xff, 0xff, 0x38, 0x04, 0x00, 0x00};
-    constexpr std::array<u8, 7> render_height{0x41, 0x8b, 0x8f, 0x08, 0x01, 0x00, 0x00};
+    constexpr std::array<u8, 7> smallest_height{0x41, 0x8b, 0x8f, 0x08, 0x01, 0x00, 0x00};
     constexpr std::array<u8, 7> anisotropy{0x41, 0x8b, 0x8f, 0x0c, 0x01, 0x00, 0x00};
     constexpr std::array<u8, 4> aspect{0x39, 0x8e, 0xe3, 0x3f};
     constexpr std::array<u8, 3> vblanks{0x83, 0xf8, 0x32};
     constexpr std::array<u8, 2> stretch{0x7d, 0x13};
     constexpr std::array<u8, 2> rounding{0x7e, 0x32};
-    return patcher.Holds(OutputWidthA, output_size) && patcher.Holds(CompareVblanks, vblanks) &&
-           patcher.Holds(SkipStretch, stretch) && patcher.Holds(SkipRounding, rounding) &&
-           patcher.Holds(LoadRenderHeight, render_height) &&
+    constexpr std::array<u8, 4> function{0x55, 0x48, 0x89, 0xe5};
+    return patcher.Holds(SceneWidth, scene_size) && patcher.Holds(AdaptSceneSize, function) &&
+           patcher.Holds(CompareVblanks, vblanks) && patcher.Holds(SkipStretch, stretch) &&
+           patcher.Holds(SkipRounding, rounding) &&
+           patcher.Holds(LoadSmallestHeight, smallest_height) &&
            patcher.Holds(LoadAnisotropy, anisotropy) && patcher.Holds(AspectConstant, aspect);
 }
 
@@ -161,7 +170,7 @@ Settings::Size MonitorSize() {
 
 u64 ExtraGameMemory(const Settings& settings, Settings::Size monitor) {
     const Settings::Size output = settings.Output(monitor);
-    return PoolSize(output, settings.RenderHeight(output)) - OriginalPoolSize;
+    return PoolSize(settings, output) - OriginalPoolSize;
 }
 
 void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
@@ -174,20 +183,22 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
     }
 
     const Settings::Size output = settings.Output(monitor);
-    const int render_height = settings.RenderHeight(output);
+    const Settings::Size scene = settings.RenderSize(output);
     constexpr u32 immediate = 6; // Offset of the value inside `mov dword [rbp+disp32], imm32`.
-    patcher.Write(OutputWidthA + immediate, static_cast<u32>(output.width));
-    patcher.Write(OutputWidthB + immediate, static_cast<u32>(output.width));
-    patcher.Write(OutputHeightA + immediate, static_cast<u32>(output.height));
-    patcher.Write(OutputHeightB + immediate, static_cast<u32>(output.height));
+    patcher.Write(SceneWidth + immediate, static_cast<u32>(scene.width));
+    patcher.Write(LargestSceneWidth + immediate, static_cast<u32>(scene.width));
+    patcher.Write(SceneHeight + immediate, static_cast<u32>(scene.height));
+    patcher.Write(LargestSceneHeight + immediate, static_cast<u32>(scene.height));
+    constexpr u8 return_at_once = 0xc3;
+    patcher.Write(AdaptSceneSize, return_at_once);
     patcher.Write(FullHdMode,
                   VideoMode{static_cast<u32>(output.width), static_cast<u32>(output.height), 2});
     patcher.Write(FindMode, FindModeFixed);
     ScaleInterface(patcher, output);
-    patcher.LoadEcx(LoadRenderHeight, static_cast<u32>(render_height));
+    patcher.LoadEcx(LoadSmallestHeight, static_cast<u32>(scene.height));
     patcher.LoadEcx(LoadAnisotropy, static_cast<u32>(settings.anisotropy));
     patcher.Write(AspectConstant, output.Aspect());
-    const u64 pool_size = PoolSize(output, render_height);
+    const u64 pool_size = PoolSize(settings, output);
     if (pool_size != OriginalPoolSize) {
         patcher.Write(LoadPoolSize + 1, static_cast<u32>(pool_size));
         for (const auto& mask : PoolBlockMasks) {
@@ -203,9 +214,9 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
         patcher.Write(SkipStretch, jump_always);
         patcher.Write(SkipRounding, jump_always);
     }
-    LOG_INFO(Loader,
-             "Output {}x{}, scene height {}, anisotropic filtering {}x, render targets {} MB",
-             output.width, output.height, render_height, settings.anisotropy, pool_size / 1_MB);
+    LOG_INFO(Loader, "Output {}x{}, scene {}x{}, anisotropic filtering {}x, render targets {} MB",
+             output.width, output.height, scene.width, scene.height, settings.anisotropy,
+             pool_size / 1_MB);
 }
 
 } // namespace Port

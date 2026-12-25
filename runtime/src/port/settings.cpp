@@ -22,6 +22,7 @@ void VisitAll(Self& self, Visitor&& visit) {
     visit("output_height", self.output_height);
     visit("render_scale", self.render_scale);
     visit("anisotropy", self.anisotropy);
+    visit("upscaler", self.upscaler);
     visit("fps_limit", self.fps_limit);
     visit("mouse_sensitivity", self.mouse_sensitivity);
     visit("mouse_invert_y", self.mouse_invert_y);
@@ -58,10 +59,15 @@ Settings::Size Settings::Output(Size monitor) const {
     return monitor;
 }
 
-int Settings::RenderHeight(Size output) const {
+Settings::Size Settings::RenderSize(Size output) const {
     // Even sizes only: the engine makes half resolution targets from this.
-    const int height = output.height * render_scale / 100;
-    return std::clamp(height, MinHeight, MaxHeight) & ~1;
+    const int height = std::clamp(output.height * render_scale / 100, MinHeight, MaxHeight) & ~1;
+    const int width = static_cast<int>(std::lround(height * output.Aspect())) & ~1;
+    return {width, height};
+}
+
+float Settings::TextureLodBias() const {
+    return upscaler == UpscalerGame ? 0.0f : std::min(0.0f, std::log2(render_scale / 100.0f));
 }
 
 void Settings::Clamp() {
@@ -73,6 +79,7 @@ void Settings::Clamp() {
     output_height &= ~1;
     render_scale = std::clamp(render_scale, 25, 200);
     anisotropy = std::clamp(anisotropy, 1, 16);
+    upscaler = std::clamp<int>(upscaler, UpscalerAuto, UpscalerGame);
     fps_limit = std::clamp(fps_limit, 30, 360);
     mouse_sensitivity =
         std::isfinite(mouse_sensitivity) ? std::clamp(mouse_sensitivity, 0.05f, 10.0f) : 1.0f;

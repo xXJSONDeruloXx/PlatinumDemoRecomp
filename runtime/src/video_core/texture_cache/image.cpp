@@ -220,6 +220,10 @@ Image::BackingImage& Image::AddBacking(const vk::ImageCreateInfo& create_info, u
                           vk::to_string(info.pixel_format), info.guest_address, info.guest_size,
                           info.resources.layers, info.resources.levels, num_samples,
                           is_extra_backing ? " (backing)" : "");
+    LOG_DEBUG(Render_Vulkan, "New image {}x{}x{} {} {:#x}:{:#x} L:{} M:{} pitch {} pow2 {}",
+              create_info.extent.width, create_info.extent.height, create_info.extent.depth,
+              vk::to_string(info.pixel_format), info.guest_address, info.guest_size,
+              info.resources.layers, info.resources.levels, info.pitch, bool(info.props.is_pow2));
     if (memory_usage_counter) {
         *memory_usage_counter += Common::AlignUp(SizeBytes(), 1024) - previous_size;
     }

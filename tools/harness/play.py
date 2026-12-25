@@ -56,6 +56,8 @@ def main():
 
     exe = run / args.exe.name  # A copy, so that the port can be rebuilt while it runs.
     shutil.copy2(args.exe, exe)
+    for library in args.exe.parent.glob("*.dll"):
+        shutil.copy2(library, run / library.name)
     code = subprocess.call([sys.executable, str(HERE / "drive.py"), "--out", str(run), "--cwd", str(run),
                             "--seconds", args.seconds, "--every", args.every, "--keys", args.keys, *["--live"] * args.live, "--",
                             str(exe), "-g", str(args.game.resolve() / "eboot.bin")],

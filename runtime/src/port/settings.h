@@ -16,6 +16,15 @@ struct Settings {
     int render_scale = 100; ///< Percent of the output height the 3D scene is drawn at.
     int anisotropy = 16;
 
+    /// What smooths edges and, below 100 % render scale, restores detail. Can change while playing.
+    enum UpscalerKind {
+        UpscalerAuto, ///< DLSS where it works, and FSR elsewhere.
+        UpscalerDlss,
+        UpscalerFsr,
+        UpscalerGame, ///< The antialiasing of the game.
+    };
+    int upscaler = UpscalerAuto;
+
     // Frame rate.
     int fps_limit = 60; ///< 30 is the pace of the console.
 
@@ -37,7 +46,10 @@ struct Settings {
     Size Output(Size monitor) const;
 
     /// Height the 3D scene is drawn at. The engine derives the width from the aspect ratio.
-    int RenderHeight(Size output) const;
+    Size RenderSize(Size output) const;
+
+    /// Upscalers expect textures as sharp as they would be at the size of the output.
+    float TextureLodBias() const;
 
     /// Puts every value back into the range the game and runtime can handle.
     void Clamp();
