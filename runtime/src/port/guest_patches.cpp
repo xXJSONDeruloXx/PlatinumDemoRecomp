@@ -111,6 +111,21 @@ constexpr std::array PoolBlockShifts{
     Constant<u8>{0x23c30e9, 0x0e, 0x0c}, // shl r10, 0eh
 };
 
+// Each scene begins with a drawing area of 4096x4096, which shrinks to the size of the targets. It
+// cuts off wider pictures, so it begins at the most the hardware can do.
+constexpr std::array SceneAreas{
+    Constant<u32>{0x23dabd7, 4096, 16384}, // mov dword [rbx+d4h], 4096
+    Constant<u32>{0x23dabe1, 4096, 16384}, // mov dword [rbx+d8h], 4096
+    Constant<u32>{0x23e5fdf, 4096, 16384}, // mov dword [3aba8b0h], 4096
+    Constant<u32>{0x23e5fe9, 4096, 16384}, // mov dword [3aba8b4h], 4096
+    Constant<u32>{0x23e7f47, 4096, 16384}, // mov dword [3ac3c24h], 4096
+    Constant<u32>{0x23e7f51, 4096, 16384}, // mov dword [3ac3c28h], 4096
+    Constant<u32>{0x23e9b94, 4096, 16384}, // mov dword [3ac3c24h], 4096
+    Constant<u32>{0x23e9b9e, 4096, 16384}, // mov dword [3ac3c28h], 4096
+    Constant<u32>{0x23e9ba8, 4096, 16384}, // mov dword [3aba8b0h], 4096
+    Constant<u32>{0x23e9bb2, 4096, 16384}, // mov dword [3aba8b4h], 4096
+};
+
 /// Bytes of render target memory the engine needs for this picture.
 u64 PoolSize(const Settings& settings, Settings::Size output) {
     constexpr u64 console_pixels = 1920 * 1080;
@@ -134,7 +149,8 @@ bool IsKnownVersion(const Patcher& patcher) {
         !patcher.HoldsValue(FindMode, FindModeOriginal) || !IsKnownInterface(patcher) ||
         !patcher.HoldsValue(LoadPoolSize + 1, OriginalPoolSize) ||
         !std::ranges::all_of(PoolBlockMasks, is_original) ||
-        !std::ranges::all_of(PoolBlockShifts, is_original)) {
+        !std::ranges::all_of(PoolBlockShifts, is_original) ||
+        !std::ranges::all_of(SceneAreas, is_original)) {
         return false;
     }
     constexpr std::array<u8, 40> scene_size{
@@ -198,6 +214,9 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
     patcher.LoadEcx(LoadSmallestHeight, static_cast<u32>(scene.height));
     patcher.LoadEcx(LoadAnisotropy, static_cast<u32>(settings.anisotropy));
     patcher.Write(AspectConstant, output.Aspect());
+    for (const auto& area : SceneAreas) {
+        patcher.Write(area.address, area.replacement);
+    }
     const u64 pool_size = PoolSize(settings, output);
     if (pool_size != OriginalPoolSize) {
         patcher.Write(LoadPoolSize + 1, static_cast<u32>(pool_size));
