@@ -255,8 +255,10 @@ void WindowSDL::WaitEvent() {
     case SDL_EVENT_KEY_UP:
         OnKeyboardMouseInput(&event);
         break;
-    case SDL_EVENT_GAMEPAD_ADDED:
     case SDL_EVENT_GAMEPAD_REMOVED:
+        Input::ReleaseGamepad();
+        [[fallthrough]];
+    case SDL_EVENT_GAMEPAD_ADDED:
         controllers.TryOpenSDLControllers();
         break;
     case SDL_EVENT_JOYSTICK_BATTERY_UPDATED:
@@ -426,6 +428,10 @@ void WindowSDL::OnGamepadEvent(const SDL_Event* event) {
     bool input_down = event->type == SDL_EVENT_GAMEPAD_AXIS_MOTION ||
                       event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
     Input::InputEvent input_event = Input::InputBinding::GetInputEventFromSDLEvent(*event);
+
+    if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        controllers.UseGamepad(event->gbutton.which);
+    }
 
     // the touchpad button shouldn't be rebound to anything else,
     // as it would break the entire touchpad handling

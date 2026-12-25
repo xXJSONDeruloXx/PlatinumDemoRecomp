@@ -928,8 +928,14 @@ set(COMMON src/common/logging/classes.cpp
            src/common/scm_rev.h
            src/common/key_manager.cpp
            src/common/key_manager.h
+           src/port/button_icons.cpp
+           src/port/button_icons.h
+           src/port/button_sheet.cpp
+           src/port/button_sheet.h
            src/port/camera_patch.cpp
            src/port/camera_patch.h
+           src/port/controls.cpp
+           src/port/controls.h
            src/port/game_folder.cpp
            src/port/game_folder.h
            src/port/guest_patcher.h
@@ -944,6 +950,8 @@ set(COMMON src/common/logging/classes.cpp
            src/port/mouse.h
            src/port/settings.cpp
            src/port/settings.h
+           src/port/test_input.cpp
+           src/port/test_input.h
            src/port/upscaler.cpp
            src/port/upscaler.h
            src/port/upscaler_dlss.cpp

@@ -5,6 +5,7 @@
 
 #include "common/recursive_lock.h"
 #include "common/sx_lock.h"
+#include "port/button_icons.h"
 #include "port/upscaler.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
@@ -157,6 +158,7 @@ private:
     boost::icl::interval_set<VAddr> mapped_ranges;
     Common::SxLock mapped_ranges_mutex;
     PipelineCache pipeline_cache;
+    Port::ButtonIcons button_icons;
     Port::Upscaler upscaler;
     vk::ImageView upscaled_scene{};
     VideoCore::ImageId upscaled_from{}; ///< The image that the upscaled scene stands in for.

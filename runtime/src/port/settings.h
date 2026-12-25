@@ -39,6 +39,15 @@ struct Settings {
     float mouse_sensitivity = 1.0f;
     bool mouse_invert_y = false;
 
+    /// Which buttons the game's prompts show.
+    enum IconsKind {
+        IconsAuto, ///< Those of the device that was used last.
+        IconsKeyboard,
+        IconsXbox,
+        IconsPlayStation,
+    };
+    int button_icons = IconsAuto;
+
     bool show_fps = false;
 
     std::string game_folder; ///< Where the player's copy of the demo is.

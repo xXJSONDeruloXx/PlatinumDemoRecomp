@@ -353,6 +353,9 @@ const std::map<std::string, u32> string_to_keyboard_key_map = {
 
 void ParseInputConfig(const std::string game_id);
 
+/// Lets go of everything that is held on a controller, for when it is unplugged.
+void ReleaseGamepad();
+
 class InputBinding {
 public:
     InputID keys[3];

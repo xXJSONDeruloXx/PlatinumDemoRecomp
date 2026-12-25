@@ -902,7 +902,10 @@ void Emulator::Restart(std::filesystem::path eboot_path,
 #if defined(_WIN32)
     std::wstring cmdline;
     // Emulator executable
-    const auto executable = Common::UTF8ToUTF16W(executableName);
+    // The name it was started with can lack the folder or the extension.
+    std::wstring executable(32768, 0);
+    executable.resize(GetModuleFileNameW(nullptr, executable.data(),
+                                         static_cast<DWORD>(executable.size())));
     cmdline += L"\"";
     cmdline += executable;
     cmdline += L"\"";

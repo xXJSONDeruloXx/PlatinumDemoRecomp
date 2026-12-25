@@ -30,6 +30,7 @@ void VisitAll(Self& self, Visitor&& visit) {
     visit("fps_limit", self.fps_limit);
     visit("mouse_sensitivity", self.mouse_sensitivity);
     visit("mouse_invert_y", self.mouse_invert_y);
+    visit("button_icons", self.button_icons);
     visit("show_fps", self.show_fps);
     visit("game_folder", self.game_folder);
 }
@@ -87,6 +88,7 @@ void Settings::Clamp() {
     upscaler = std::clamp<int>(upscaler, UpscalerAuto, UpscalerGame);
     vsync = std::clamp<int>(vsync, VsyncOff, VsyncFast);
     fps_limit = std::clamp(fps_limit, 30, 360);
+    button_icons = std::clamp<int>(button_icons, IconsAuto, IconsPlayStation);
     mouse_sensitivity =
         std::isfinite(mouse_sensitivity) ? std::clamp(mouse_sensitivity, 0.05f, 10.0f) : 1.0f;
 }

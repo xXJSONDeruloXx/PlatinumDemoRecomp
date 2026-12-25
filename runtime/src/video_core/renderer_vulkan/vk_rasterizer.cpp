@@ -43,7 +43,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
       texture_cache{instance, scheduler, runtime, liverpool_, buffer_cache, page_manager},
       liverpool{liverpool_}, memory{Core::Memory::Instance()},
       pipeline_cache{instance, scheduler, liverpool, buffer_cache.GetSparsePageShift()},
-      upscaler{instance, scheduler},
+      button_icons{instance, scheduler, runtime}, upscaler{instance, scheduler},
       host_markers_enabled{EmulatorSettings.IsVkHostMarkersEnabled()},
       guest_markers_enabled{EmulatorSettings.IsVkGuestMarkersEnabled()},
       submit_draw_interval{EmulatorSettings.GetSubmitDrawInterval()} {
@@ -1197,6 +1197,12 @@ void Rasterizer::BindTextures(u32 num_images) {
             image.usage.storage |= is_storage;
             image.usage.texture |= !is_storage;
 
+            if (const auto icons = is_storage ? vk::ImageView{}
+                                              : button_icons.Replace(image, desc.view_info)) {
+                image_infos.emplace_back(VK_NULL_HANDLE, icons,
+                                         vk::ImageLayout::eShaderReadOnlyOptimal);
+                continue;
+            }
             image_infos.emplace_back(VK_NULL_HANDLE, *image_view.image_view,
                                      image.backing->state.layout);
         }

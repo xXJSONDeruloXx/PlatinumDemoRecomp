@@ -28,6 +28,7 @@
 #include "imgui/big_picture/settings_dialog_layer.h"
 #include "imgui/renderer/imgui_core.h"
 #include "input/controller.h"
+#include "port/controls.h"
 #include "input/input_mouse.h"
 
 namespace Input {
@@ -173,18 +174,6 @@ std::filesystem::path GetInputConfigFile(const std::string& game_id) {
             {"hotkey_screenshot_with_overlays", "lalt, f12"},
             {"hotkey_fullscreen", "f11"},
             {"hotkey_show_fps", "f10"},
-            {"hotkey_pause", "f9"},
-            {"hotkey_reload_inputs", "f8"},
-            {"hotkey_toggle_mouse_to_joystick", "f7"},
-            {"hotkey_toggle_mouse_to_gyro", "f6"},
-            {"hotkey_add_virtual_user", "f5"},
-            {"hotkey_remove_virtual_user", "f4"},
-            {"hotkey_toggle_mouse_to_touchpad", "delete"},
-            {"hotkey_quit", "lctrl, lshift, end"},
-            {"hotkey_volume_up", "kpplus"},
-            {"hotkey_volume_down", "kpminus"},
-            {"hotkey_emulator_settings", "f3"},
-            {"hotkey_toggle_friends", "f2"},
         };
         std::string legacy_capture_binding;
         bool legacy_capture_binding_found = false;
@@ -616,6 +605,7 @@ void ParseInputConfig(const std::string game_id = "") {
     for (auto& c : connections) {
         LOG_DEBUG(Input, "Binding: {} : {}", c.output->ToString(), c.binding.ToString());
     }
+    Port::Controls::LoadBindings();
     LOG_DEBUG(Input, "Done parsing the input config!");
 }
 
@@ -925,6 +915,13 @@ bool UpdatePressedKeys(InputEvent event) {
     LOG_DEBUG(Input, "No change was made!");
     return false;
 }
+void ReleaseGamepad() {
+    std::erase_if(pressed_keys, [](const std::pair<InputEvent, bool>& entry) {
+        return entry.first.input.type != InputType::KeyboardMouse;
+    });
+    ActivateOutputsFromInputs();
+}
+
 // Check if the binding's all keys are currently active.
 // It also extracts the analog inputs' parameters, and updates the input hierarchy flags.
 InputEvent BindingConnection::ProcessBinding() {

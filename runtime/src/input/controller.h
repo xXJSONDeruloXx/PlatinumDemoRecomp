@@ -148,6 +148,8 @@ public:
         return controllers[i];
     }
     void TryOpenSDLControllers();
+    /// Makes this controller the one that rumbles and whose sensors count.
+    void UseGamepad(SDL_JoystickID id);
     void OnGamepadBatteryEvent(SDL_JoystickID id);
     void FlushPendingNotifications();
     u8 GetGamepadIndexFromJoystickId(SDL_JoystickID id);
@@ -162,6 +164,9 @@ public:
         controllers[i]->override_colour = {r, g, b};
     }
     void ResetLightbarColors();
+
+private:
+    void UseGamepadLocked(SDL_Gamepad* pad);
 };
 
 } // namespace Input

@@ -22,6 +22,9 @@ public:
     /// True while the pointer is held, so that clicks belong to the game.
     static bool IsHeld();
 
+    /// Adds a motion, in pixels to the right and down.
+    static void Add(float x, float y);
+
     struct Motion {
         float x; ///< Pixels to the right.
         float y; ///< Pixels down.

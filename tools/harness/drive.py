@@ -44,7 +44,12 @@ user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, w
 
 PW_CLIENTONLY_FULLCONTENT = 3
 WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
-WM_MOTION, WM_BUTTON = 0x8000 + 77, 0x8000 + 78  # Messages of the port, see runtime/src/port/mouse.cpp.
+# Messages of the port, see runtime/src/port/test_input.cpp.
+WM_MOTION, WM_BUTTON, WM_PAD = 0x8000 + 77, 0x8000 + 78, 0x8000 + 79
+PADS = {"xbox": 0x045E0B12, "ps5": 0x054C0CE6, "ps4": 0x054C09CC, "none": 0}
+PAD_BUTTONS = {name: 0x100 + i for i, name in enumerate(
+    ("a", "b", "x", "y", "view", "guide", "menu", "ls", "rs", "lb", "rb", "up", "down", "left", "right"))}
+PAD_AXES = {name: 0x200 + i for i, name in enumerate(("lx", "ly", "rx", "ry", "lt", "rt"))}
 BUTTONS = {"lmb": 1, "mmb": 2, "rmb": 3}
 VK = {"enter": 0x0D, "esc": 0x1B, "space": 0x20, "tab": 0x09, "backspace": 0x08, "shift": 0x10, "lshift": 0x10, "lctrl": 0x11,
       "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "insert": 0x2D, "f1": 0x70, "f10": 0x79, "f12": 0x7B}
@@ -109,7 +114,23 @@ def send_motion(hwnd, x, y):
     user32.PostMessageW(hwnd, WM_MOTION, x & 0xFFFFFFFF, y)
 
 
+def send_pad(hwnd, name, down):
+    """`pad.a` is a button, `pad.lx+` or `pad.rt+` pushes a stick or trigger, `pad.xbox` plugs one in."""
+    if name in PADS:
+        if down:
+            user32.PostMessageW(hwnd, WM_PAD, 0x300, PADS[name])
+    elif name in PAD_BUTTONS:
+        user32.PostMessageW(hwnd, WM_PAD, PAD_BUTTONS[name], int(down))
+    elif name[:-1] in PAD_AXES:
+        user32.PostMessageW(hwnd, WM_PAD, PAD_AXES[name[:-1]], (32767 if name[-1] == "+" else -32768) * down)
+    else:
+        print("no such part of a controller:", name)
+
+
 def send_key(hwnd, name, down):
+    if name.startswith("pad."):
+        send_pad(hwnd, name[4:], down)
+        return
     if name in BUTTONS:
         user32.PostMessageW(hwnd, WM_BUTTON, BUTTONS[name], int(down))
         return

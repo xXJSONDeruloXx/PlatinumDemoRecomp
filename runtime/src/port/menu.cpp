@@ -20,16 +20,21 @@
 #include "emulator.h"
 #include "imgui/imgui_layer.h"
 #include "imgui/renderer/imgui_core.h"
+#include "port/button_sheet.h"
+#include "port/controls.h"
 #include "port/guest_patches.h"
 #include "port/menu.h"
 #include "port/mouse.h"
 #include "port/settings.h"
+#include "port/test_input.h"
 
 namespace Port {
 
 namespace {
 
 std::atomic_bool is_open{};
+/// The button of the controller that the player is choosing a key for.
+std::atomic<const char*> choosing_key_for{};
 SDL_Window* window{};
 
 constexpr ImU32 Backdrop = IM_COL32(4, 8, 16, 150);
@@ -107,6 +112,17 @@ public:
     }
 
 private:
+    static const char* OpenHint() {
+        switch (Controls::ShownDevice()) {
+        case Controls::Device::Xbox:
+            return "View + Menu";
+        case Controls::Device::PlayStation:
+            return "Share + Options";
+        default:
+            return "F1";
+        }
+    }
+
     void Font(float size) {
         ImGui::PushFont(nullptr, std::max(size * unit, 12.0f) / font_scale);
     }
@@ -132,7 +148,7 @@ private:
             return;
         }
         Font(26);
-        const std::string text = "F1, or View + Menu on a controller: settings";
+        const std::string text = std::string{OpenHint()} + ": settings";
         const float alpha = static_cast<float>(std::clamp(left, 0.0, 1.0));
         ImGui::GetForegroundDrawList()->AddText(
             {24 * unit, display.y - 56 * unit},
@@ -170,7 +186,11 @@ private:
 
         left = corner.x + 48 * unit;
         width = size.x - 96 * unit;
-        cursor = corner.y + 170 * unit;
+        const ImRect rows{{corner.x, corner.y + 152 * unit},
+                          {corner.x + size.x, corner.y + size.y - 120 * unit}};
+        ScrollRows(rows);
+        cursor = rows.Min.y + 18 * unit - scroll;
+        ImGui::PushClipRect(rows.Min, rows.Max, true);
         description.clear();
         first_row = true;
         Font(27);
@@ -181,8 +201,11 @@ private:
         case Display:
             DrawDisplay();
             break;
-        case Controls:
+        case Control:
             DrawControls();
+            break;
+        case Keys:
+            DrawKeys();
             break;
         case Game:
             DrawGame();
@@ -191,6 +214,8 @@ private:
             break;
         }
         ImGui::PopFont();
+        ImGui::PopClipRect();
+        rows_height = cursor + scroll - rows.Min.y;
         DrawFooter(corner, size);
 
         // The first press only leaves the way it was opened, so wait for a new one.
@@ -205,10 +230,11 @@ private:
     }
 
     void DrawTabs(ImVec2 corner, ImVec2 size) {
-        static constexpr std::array names{"Picture", "Display", "Controls", "Game"};
+        static constexpr std::array names{"Picture", "Display", "Controls", "Keys", "Game"};
         const auto change = [&](int to) {
             tab = (to + NumTabs) % NumTabs;
             focus_first = true;
+            scroll = 0;
         };
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) ||
             ImGui::IsKeyPressed(ImGuiKey_E, false) ||
@@ -239,7 +265,10 @@ private:
             x += text.x + 48 * unit;
         }
         ImGui::PopFont();
-        const char* hint = "Q / E   or   LB / RB";
+        const auto device = Controls::ShownDevice();
+        const char* hint = device == Controls::Device::Keyboard ? "Q / E"
+                           : device == Controls::Device::Xbox   ? "LB / RB"
+                                                                : "L1 / R1";
         Font(21);
         const ImVec2 small = ImGui::CalcTextSize(hint);
         list->AddText({corner.x + size.x - 48 * unit - small.x, y + 5 * unit}, Dim, hint);
@@ -254,10 +283,33 @@ private:
                       width);
         ImGui::PopFont();
         Font(21);
-        const std::string help = "Arrows or D-pad: choose and change     Esc or B: close";
+        const auto device = Controls::ShownDevice();
+        const std::string help =
+            device == Controls::Device::Keyboard
+                ? "Arrows or mouse: choose and change     Esc: close"
+                : fmt::format("D-pad: choose and change     {}: close",
+                              device == Controls::Device::Xbox ? "B" : "Circle");
         list->AddText({left, corner.y + size.y - 36 * unit}, IM_COL32(120, 135, 150, 255),
                       help.c_str());
         ImGui::PopFont();
+    }
+
+    /// Moves the rows with the wheel, and so that the chosen one can be seen.
+    void ScrollRows(const ImRect& rows) {
+        const float most = std::max(0.0f, rows_height - rows.GetHeight() + 10 * unit);
+        scroll -= ImGui::GetIO().MouseWheel * 108 * unit;
+        if (focused_row.GetHeight() > 0) {
+            scroll += std::max(0.0f, focused_row.Max.y - rows.Max.y + 10 * unit);
+            scroll -= std::max(0.0f, rows.Min.y - focused_row.Min.y + 18 * unit);
+            focused_row = {};
+        }
+        scroll = std::clamp(scroll, 0.0f, most);
+        if (most > 0) {
+            const float x = rows.Max.x - 22 * unit;
+            const float length = rows.GetHeight() * rows.GetHeight() / rows_height;
+            const float y = rows.Min.y + (rows.GetHeight() - length) * scroll / most;
+            list->AddRectFilled({x, y}, {x + 4 * unit, y + length}, Line, 2 * unit);
+        }
     }
 
     struct Row {
@@ -286,6 +338,10 @@ private:
         }
         row.focused = ImGui::IsItemFocused();
         if (row.focused) {
+            if (id != last_focused && !hovered) {
+                focused_row = row.area;
+            }
+            last_focused = id;
             description = about;
             list->AddRectFilled(row.area.Min, row.area.Max, Highlight, 4 * unit);
             list->AddRectFilled(row.area.Min, {row.area.Min.x + 4 * unit, row.area.Max.y}, Accent,
@@ -485,6 +541,31 @@ private:
                "The mouse turns the camera directly, without the delay of a stick.");
         Toggle("Invert mouse up and down", settings.mouse_invert_y,
                "Moving the mouse forward looks down.");
+        Choice("Button prompts", settings.button_icons,
+               {"Automatic", "Keyboard and mouse", "Xbox", "PlayStation"},
+               "Which buttons the game shows. Automatic follows what was used last.");
+    }
+
+    void DrawKeys() {
+        const char* choosing = choosing_key_for;
+        for (const auto& action : Controls::Actions()) {
+            const Row row = DrawRow(action.label, "",
+                                    "Press Enter or click, then press the new key or mouse button. "
+                                    "If something else used it, the two change places.",
+                                    false);
+            if (row.pressed && !choosing) {
+                choosing_key_for = choosing = action.button;
+            }
+            const bool is_chosen = choosing == action.button;
+            const auto key = Controls::KeyOf(action.button);
+            const std::string text = is_chosen ? "Press a key, or Esc to cancel" : KeyLabel(key);
+            list->AddText({left + width * 0.5f,
+                           (row.area.Min.y + row.area.Max.y - ImGui::GetFontSize()) / 2},
+                          is_chosen ? Warning : row.focused ? Bright : Dim, text.c_str());
+        }
+        if (Button("Reset all keys", "Brings back the keys that the game started with.")) {
+            Controls::ResetKeys();
+        }
     }
 
     void DrawGame() {
@@ -516,7 +597,7 @@ private:
         }
     }
 
-    enum Tab { Picture, Display, Controls, Game, NumTabs };
+    enum Tab { Picture, Display, Control, Keys, Game, NumTabs };
 
     int tab = Picture;
     bool was_open{};
@@ -527,6 +608,10 @@ private:
     float left{};
     float width{};
     float cursor{};
+    float scroll{};
+    float rows_height{};
+    ImRect focused_row{}; ///< Set when another row was chosen without the mouse.
+    ImGuiID last_focused{};
     ImDrawList* list{};
     std::string description;
 };
@@ -536,6 +621,7 @@ private:
 void Menu::Start(SDL_Window* window_) {
     window = window_;
     Mouse::Start(window);
+    ListenForTestInput(window);
     static MenuLayer layer;
     ImGui::Layer::AddLayer(&layer);
 }
@@ -544,7 +630,32 @@ bool Menu::IsOpen() {
     return is_open;
 }
 
+/// Takes the key that the player presses for something in the list of keys.
+static bool ChooseKey(const SDL_Event& event) {
+    const char* button = choosing_key_for;
+    if (!button) {
+        return false;
+    }
+    if (!is_open || event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        choosing_key_for = nullptr;
+        return is_open;
+    }
+    const std::string key = Controls::PressedKey(event);
+    if (key.empty()) {
+        return event.type == SDL_EVENT_KEY_DOWN;
+    }
+    choosing_key_for = nullptr;
+    if (key != "escape" && key != "f1") {
+        Controls::SetKey(button, key);
+    }
+    return true;
+}
+
 bool Menu::HandleEvent(SDL_Event& event) {
+    Controls::NoteInput(event);
+    if (ChooseKey(event)) {
+        return true;
+    }
     const auto toggle = [] {
         is_open = !is_open;
         Mouse::Update();
