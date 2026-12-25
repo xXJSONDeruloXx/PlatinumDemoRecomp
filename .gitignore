@@ -1,0 +1,12 @@
+/build/
+/dist/
+/captures/
+/user/
+__pycache__/
+*.pkg
+*.prx
+*.sprx
+*.earc
+*.self
+eboot.bin
+CUSA*/
