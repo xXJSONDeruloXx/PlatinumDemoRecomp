@@ -100,6 +100,8 @@ private:
     struct OwnImage {
         VideoCore::UniqueImage image;
         vk::UniqueImageView view;
+        /// What the game reads, by format. It may take the values for sRGB.
+        std::vector<std::pair<vk::Format, vk::UniqueImageView>> read_views;
         vk::Format format;
         vk::Extent2D size;
 
@@ -111,6 +113,7 @@ private:
     void CreatePipelines();
     vk::Pipeline ScenePipeline();
     OwnImage CreateImage(vk::Format format, vk::Extent2D size, const char* name);
+    vk::ImageView ReadView(OwnImage& image, vk::Format format);
     void Reserve(OwnImage& image, vk::Format format, vk::Extent2D size, const char* name);
     void Barrier(vk::ImageLayout from, vk::ImageLayout to, std::span<const vk::Image> images);
     void Copy(vk::Image from, vk::Image to, vk::Extent2D size);
@@ -140,6 +143,7 @@ private:
     std::vector<OwnImage> outgrown;
 
     OwnImage enlarged; ///< The result when the scene is larger than the output of the game.
+    vk::Format last_scene_format{};
     vk::Extent2D render_size{};
     vk::Extent2D last_output_size{};
 

@@ -45,6 +45,20 @@ constexpr std::size_t DepthScaleConstant =
 constexpr std::size_t DepthOffsetConstant = 47;
 constexpr std::size_t UseVelocityConstant = 49;
 
+/// The same bits without the sRGB curve. Shaders can't write to sRGB images.
+vk::Format WithoutSrgb(vk::Format format) {
+    switch (format) {
+    case vk::Format::eR8G8B8A8Srgb:
+        return vk::Format::eR8G8B8A8Unorm;
+    case vk::Format::eB8G8R8A8Srgb:
+        return vk::Format::eB8G8R8A8Unorm;
+    case vk::Format::eA8B8G8R8SrgbPack32:
+        return vk::Format::eA8B8G8R8UnormPack32;
+    default:
+        return format;
+    }
+}
+
 /// True when the camera is somewhere else than in the previous frame, so that nothing on the screen
 /// can be found again.
 bool IsCut(std::span<const float, 16> to_previous) {
@@ -230,6 +244,7 @@ Upscaler::OwnImage Upscaler::CreateImage(vk::Format format, vk::Extent2D size, c
     result.size = size;
     result.image = VideoCore::UniqueImage(device, instance.GetAllocator());
     result.image.Create({
+        .flags = vk::ImageCreateFlagBits::eMutableFormat,
         .imageType = vk::ImageType::e2D,
         .format = format,
         .extent{size.width, size.height, 1},
@@ -247,6 +262,26 @@ Upscaler::OwnImage Upscaler::CreateImage(vk::Format format, vk::Extent2D size, c
         .subresourceRange = WholeImage,
     }));
     return result;
+}
+
+vk::ImageView Upscaler::ReadView(OwnImage& image, vk::Format format) {
+    if (image.format == format) {
+        return *image.view;
+    }
+    for (const auto& [view_format, view] : image.read_views) {
+        if (view_format == format) {
+            return *view;
+        }
+    }
+    const vk::ImageViewUsageCreateInfo only_read{.usage = vk::ImageUsageFlagBits::eSampled};
+    auto view = Check<"create upscaler image view">(instance.GetDevice().createImageViewUnique({
+        .pNext = &only_read,
+        .image = image.image.image,
+        .viewType = vk::ImageViewType::e2D,
+        .format = format,
+        .subresourceRange = WholeImage,
+    }));
+    return *image.read_views.emplace_back(format, std::move(view)).second;
 }
 
 /// Makes sure that the image is large enough. It never shrinks, and grows at most once.
@@ -403,12 +438,20 @@ vk::ImageView Upscaler::Upscale(const UpscalerImage& scene, vk::Format view_form
     }
     has_inputs = false;
 
-    Reserve(color, view_format, render_size, "Upscaler color");
-    Reserve(output, scene.format, output_size, "Upscaler output");
+    // The game takes the image for the scene out of a pool, and some of those are sRGB. The upscaler
+    // works on the values as they are stored, and the game reads the result as it read the scene.
+    const vk::Format format = WithoutSrgb(view_format);
+    Reserve(color, format, render_size, "Upscaler color");
+    Reserve(output, format, output_size, "Upscaler output");
     const bool is_part = output.size != output_size;
-    if (is_part && (enlarged.size != output_size || enlarged.format != scene.format)) {
+    if (is_part && (enlarged.size != output_size || enlarged.format != format)) {
         scheduler.Finish();
-        enlarged = CreateImage(scene.format, output_size, "Enlarged scene");
+        enlarged = CreateImage(format, output_size, "Enlarged scene");
+    }
+    if (scene.format != last_scene_format) {
+        last_scene_format = scene.format;
+        LOG_INFO(Render_Vulkan, "The scene is in a {} image and read as {}",
+                 vk::to_string(scene.format), vk::to_string(view_format));
     }
     if (!ready || last_output_size != output_size) {
         last_output_size = output_size;
@@ -473,7 +516,7 @@ vk::ImageView Upscaler::Upscale(const UpscalerImage& scene, vk::Format view_form
     if (!done) {
         return {};
     }
-    return is_part ? *enlarged.view : *output.view;
+    return ReadView(is_part ? enlarged : output, view_format);
 }
 
 } // namespace Port
