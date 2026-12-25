@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <condition_variable>
 #include <list>
 #include <mutex>
@@ -46,6 +47,10 @@ public:
         bool timed_out = false;
 
         int priority = 0;
+
+        bool IsWoken() const {
+            return ready || canceled || deleted;
+        }
     };
 
     EventFlagInternal(const std::string& name, ThreadMode thread_mode, QueueMode queue_mode,
@@ -111,7 +116,8 @@ public:
             return ORBIS_KERNEL_ERROR_EACCES;
         }
 
-        if (m_thread_mode == ThreadMode::Single && !m_waiters.empty()) {
+        if (m_thread_mode == ThreadMode::Single &&
+            !std::ranges::all_of(m_waiters, &Waiter::IsWoken)) {
             return ORBIS_KERNEL_ERROR_EPERM;
         }
 
@@ -189,10 +195,10 @@ public:
 
         m_bits |= bits;
 
-        for (auto it : m_waiters) {
-            Waiter* waiter = it;
-
-            if (!ConditionMet(*waiter)) {
+        for (Waiter* waiter : m_waiters) {
+            // One that was woken stays in the list until its thread runs. It must not take the bits
+            // of this call too: they are for the next one, or for its next wait.
+            if (waiter->IsWoken() || !ConditionMet(*waiter)) {
                 continue;
             }
 
@@ -213,11 +219,15 @@ public:
         std::scoped_lock lock(m_mutex);
 
         if (num_waiters)
-            *num_waiters = static_cast<int>(m_waiters.size());
+            *num_waiters = static_cast<int>(std::ranges::count_if(
+                m_waiters, [](const Waiter* waiter) { return !waiter->IsWoken(); }));
 
         m_bits = pattern;
 
         for (Waiter* waiter : m_waiters) {
+            if (waiter->IsWoken()) {
+                continue;
+            }
             waiter->result = pattern;
             waiter->canceled = true;
             waiter->cv.notify_one();
