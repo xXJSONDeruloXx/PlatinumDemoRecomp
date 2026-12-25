@@ -135,9 +135,9 @@ s32 PS4_SYSV_ABI sceNpCommerceDialogOpen(const OrbisNpCommerceDialogParam* param
              param->mode, g_state.user_id, g_state.service_label, param->numTargets,
              g_state.features, g_state.targets.empty() ? "" : g_state.targets.front());
 
-    g_dialog_status = Status::RUNNING;
+    // There is no store to open, so to the game the player closed it.
+    g_dialog_status = Status::FINISHED;
     g_result_code = ORBIS_COMMON_DIALOG_RESULT_USER_CANCELED;
-    g_dialog = CommerceDialogUi(&g_state, &g_dialog_status, &g_result_code);
     return ORBIS_OK;
 }
 
