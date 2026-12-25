@@ -2,7 +2,8 @@
 
     python walk.py RUN_DIR STEP...
 
-Steps run in order: a place (`-110.7,6.7`, metres on the two level axes), a direction and a distance
+Steps run in order: a place (`-110.7,6.7`, metres on the two level axes), a place to climb to
+(`-110.7,6.7^3.2`, with its height; the steps end where that fails), a direction and a distance
 (`by=90,15`, degrees and metres, where 0 is where the camera looks now), a direction to look in
 (`look=-60` relative to now, `face=180` absolute), `where`, or anything send.py knows. The script says
 where it ended, or where it got stuck. It needs mouse sensitivity 1.
@@ -88,6 +89,29 @@ class Game:
                 return False
             time.sleep(0.1)
 
+    def climb(self, x, z, height):
+        """Walk or jump to a place close by, and see that the player stands on it."""
+        begun = moved = jumped = time.monotonic()
+        last = (0, 0)
+        while time.monotonic() - begun < 12:
+            _, _, px, py, pz = self.state()
+            now = time.monotonic()
+            distance = math.hypot(x - px, z - pz)
+            if distance < 0.7 and abs(py - height) < 0.6:
+                time.sleep(0.4)
+                if abs(self.state()[3] - height) < 0.9:
+                    return True
+            if math.dist(last, (px, pz)) > 0.1:
+                last, moved = (px, pz), now
+            if self.face(math.atan2(px - x, pz - z)) < 0.3 and distance > 0.3:
+                self.command("w*0.15")
+                blocked = now - moved > 0.4
+                if now - jumped > 1.3 and (blocked or height - py > 0.5 and distance < 2.2):
+                    self.command("space")
+                    jumped = now
+            time.sleep(0.05)
+        return False
+
 
 def main():
     game = Game(Path(sys.argv[1]))
@@ -100,14 +124,16 @@ def main():
 
     for step in sys.argv[2:]:
         name, _, value = step.partition("=")
-        place = re.fullmatch(r"(-?[\d.]+),(-?[\d.]+)", step)
+        place = re.fullmatch(r"(-?[\d.]+),(-?[\d.]+)(?:\^(-?[\d.]+))?", step)
         if not (place or name in ("by", "look", "face", "where")):
             others.append(step)
             continue
         send()
         yaw, _, x, _, z = game.state()
         good = True
-        if place:
+        if place and place[3]:
+            good = game.climb(*map(float, place.groups()))
+        elif place:
             good = game.walk(float(place[1]), float(place[2]))
         elif name == "by":
             angle, distance = map(float, value.split(","))
@@ -121,6 +147,8 @@ def main():
                 time.sleep(0.05)
         yaw, _, x, y, z = game.state()
         print(f"{step}: {'at' if good else 'STUCK at'} {x:.1f},{z:.1f} height {y:.1f} facing {math.degrees(yaw):.0f}")
+        if place and place[3] and not good:
+            return
     send()
 
 
