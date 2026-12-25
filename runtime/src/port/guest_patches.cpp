@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <bit>
-#include <cstring>
-#include <span>
+#include <SDL3/SDL_init.h>
 #include <SDL3/SDL_video.h>
 
+#include "common/alignment.h"
 #include "common/logging/log.h"
+#include "port/guest_patcher.h"
 #include "port/guest_patches.h"
+#include "port/interface_patch.h"
 
 namespace Port {
 
@@ -32,6 +35,24 @@ constexpr u32 LoadRenderHeight = 0x3923e6;
 constexpr u32 LoadAnisotropy = 0x392439;
 constexpr u32 AspectConstant = 0x2cc8b7c;
 
+// The picture is shown in one of the 30 video modes listed at 0x310e420, which the game looks up by
+// height and 16:9 width. Number 10 is 1920x1080: it gets the new size and is always picked.
+//
+//   391f77  lea rcx, [rip+2d7c4a2h]       start of the search, which ends at 391fba with the
+//                                         number in ebx
+struct VideoMode {
+    u32 width;
+    u32 height;
+    u32 aspect; ///< 0 is 4:3, 1 is 16:9 and 2 takes it from the size.
+
+    bool operator==(const VideoMode&) const = default;
+};
+constexpr VideoMode FullHd{1920, 1080, 1};
+constexpr u32 FullHdMode = 0x310e510;
+constexpr u32 FindMode = 0x391f77;
+constexpr std::array<u8, 7> FindModeOriginal{0x48, 0x8d, 0x0d, 0xa2, 0xc4, 0xd7, 0x02};
+constexpr std::array<u8, 7> FindModeFixed{0xbb, 10, 0, 0, 0, 0xeb, 0x3c}; // mov ebx, 10; jmp 391fba
+
 // The main loop measures the real time since the last frame in units of 1/300000 s. A step shorter
 // than one frame at the target rate of 30 FPS is stretched to it, which speeds the game up when
 // frames come faster, and a step may be rounded to whole ticks. Always taking these two jumps uses
@@ -48,35 +69,67 @@ constexpr u32 SkipRounding = 0x3d291d;
 //   3a2b74  cmp eax, 50
 constexpr u32 CompareVblanks = 0x3a2b74;
 
-class Patcher {
-public:
-    Patcher(VAddr base, u64 size) : base{base}, size{size} {}
+// All render targets come from one pool of 350 MB, enough for 1920x1080, which is handed out in
+// blocks of 256 KB tracked by a bitmap with room for 2048 of them. Larger pictures need more than
+// the 512 MB that allows, so the pool grows with the picture and its blocks become 1 MB.
+constexpr u32 LoadPoolSize = 0x22f35ce; // mov edx, 15e00000h
+constexpr u32 OriginalPoolSize = 0x15e00000;
+constexpr u32 MaxPoolSize = 0x7ff00000;
 
-    /// True when the image holds these bytes at this address.
-    bool Holds(u32 address, std::span<const u8> bytes) const {
-        return address + bytes.size() <= size &&
-               std::memcmp(reinterpret_cast<const void*>(base + address), bytes.data(),
-                           bytes.size()) == 0;
-    }
-
-    template <typename T>
-    void Write(u32 address, const T& value) const {
-        std::memcpy(reinterpret_cast<void*>(base + address), &value, sizeof(value));
-    }
-
-    /// Replaces the 7 byte `mov ecx, [r15+disp32]` with `mov ecx, value` and a 2 byte nop.
-    void LoadEcx(u32 address, u32 value) const {
-        std::array<u8, 7> code{0xb9, 0, 0, 0, 0, 0x66, 0x90};
-        std::memcpy(&code[1], &value, sizeof(value));
-        Write(address, code);
-    }
-
-private:
-    VAddr base;
-    u64 size;
+template <typename T>
+struct Constant {
+    u32 address;
+    T original;
+    T replacement;
 };
 
+constexpr std::array PoolBlockMasks{
+    Constant<u32>{0x23c2687, 0x3ffff, 0xfffff},       // add r14, 3ffffh
+    Constant<u32>{0x23c26d0, 0xfffc0000, 0xfff00000}, // and rax, fffc0000h
+    Constant<u32>{0x23c2af5, 0x3ffff, 0xfffff},       // add rdx, 3ffffh
+    Constant<u32>{0x23c2b95, 0x3ffff, 0xfffff},       // add rdx, 3ffffh
+    Constant<u32>{0x23c2c42, 0x3ffff, 0xfffff},       // add rdx, 3ffffh
+    Constant<u32>{0x23c2ccd, 0x3ffff, 0xfffff},       // add rax, 3ffffh
+    Constant<u32>{0x23c30ce, 0xffffc000, 0xfffff000}, // mov ecx, ffffc000h
+};
+
+constexpr std::array PoolBlockShifts{
+    Constant<u8>{0x23c2726, 0x12, 0x14}, // shr r14, 12h
+    Constant<u8>{0x23c2b00, 0x12, 0x14}, // shr rdx, 12h
+    Constant<u8>{0x23c2b9c, 0x12, 0x14}, // shr rdx, 12h
+    Constant<u8>{0x23c2c49, 0x12, 0x14}, // shr rdx, 12h
+    Constant<u8>{0x23c2c7b, 0x12, 0x14}, // shl edi, 12h
+    Constant<u8>{0x23c2cd4, 0x12, 0x14}, // shr rax, 12h
+    Constant<u8>{0x23c2d0f, 0x12, 0x14}, // shl r11d, 12h
+    Constant<u8>{0x23c30e5, 0x12, 0x14}, // shr r9, 12h
+    Constant<u8>{0x23c30e9, 0x0e, 0x0c}, // shl r10, 0eh
+};
+
+/// Bytes of render target memory the engine needs for this picture.
+u64 PoolSize(Settings::Size output, int render_height) {
+    constexpr u64 console_pixels = 1920 * 1080;
+    constexpr u64 rounding_loss = 64_MB; // Blocks of 1 MB waste more than blocks of 256 KB.
+    const u64 output_pixels = u64(output.width) * output.height;
+    const u64 scene_pixels = u64(render_height * output.Aspect()) * render_height;
+    const u64 pixels = std::max(output_pixels, scene_pixels);
+    if (pixels <= console_pixels) {
+        return OriginalPoolSize;
+    }
+    const u64 wanted = OriginalPoolSize * pixels / console_pixels + rounding_loss;
+    return std::min<u64>(Common::AlignUp(wanted, 1_MB), MaxPoolSize);
+}
+
 bool IsKnownVersion(const Patcher& patcher) {
+    const auto is_original = [&]<typename T>(const Constant<T>& constant) {
+        return patcher.HoldsValue(constant.address, constant.original);
+    };
+    if (!patcher.HoldsValue(FullHdMode, FullHd) ||
+        !patcher.HoldsValue(FindMode, FindModeOriginal) || !IsKnownInterface(patcher) ||
+        !patcher.HoldsValue(LoadPoolSize + 1, OriginalPoolSize) ||
+        !std::ranges::all_of(PoolBlockMasks, is_original) ||
+        !std::ranges::all_of(PoolBlockShifts, is_original)) {
+        return false;
+    }
     constexpr std::array<u8, 40> output_size{
         0xc7, 0x85, 0x68, 0xff, 0xff, 0xff, 0x80, 0x07, 0x00, 0x00, //
         0xc7, 0x85, 0x70, 0xff, 0xff, 0xff, 0x80, 0x07, 0x00, 0x00, //
@@ -97,12 +150,18 @@ bool IsKnownVersion(const Patcher& patcher) {
 } // namespace
 
 Settings::Size MonitorSize() {
+    SDL_InitSubSystem(SDL_INIT_VIDEO); // Counted, so this is safe before and after the window.
     const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
     if (!mode) {
         return {1920, 1080};
     }
     return {static_cast<int>(mode->w * mode->pixel_density),
             static_cast<int>(mode->h * mode->pixel_density)};
+}
+
+u64 ExtraGameMemory(const Settings& settings, Settings::Size monitor) {
+    const Settings::Size output = settings.Output(monitor);
+    return PoolSize(output, settings.RenderHeight(output)) - OriginalPoolSize;
 }
 
 void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
@@ -121,17 +180,32 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
     patcher.Write(OutputWidthB + immediate, static_cast<u32>(output.width));
     patcher.Write(OutputHeightA + immediate, static_cast<u32>(output.height));
     patcher.Write(OutputHeightB + immediate, static_cast<u32>(output.height));
+    patcher.Write(FullHdMode,
+                  VideoMode{static_cast<u32>(output.width), static_cast<u32>(output.height), 2});
+    patcher.Write(FindMode, FindModeFixed);
+    ScaleInterface(patcher, output);
     patcher.LoadEcx(LoadRenderHeight, static_cast<u32>(render_height));
     patcher.LoadEcx(LoadAnisotropy, static_cast<u32>(settings.anisotropy));
     patcher.Write(AspectConstant, output.Aspect());
+    const u64 pool_size = PoolSize(output, render_height);
+    if (pool_size != OriginalPoolSize) {
+        patcher.Write(LoadPoolSize + 1, static_cast<u32>(pool_size));
+        for (const auto& mask : PoolBlockMasks) {
+            patcher.Write(mask.address, mask.replacement);
+        }
+        for (const auto& shift : PoolBlockShifts) {
+            patcher.Write(shift.address, shift.replacement);
+        }
+    }
     if (settings.fps_limit > 30) {
         constexpr u8 jump_always = 0xeb;
         patcher.Write(CompareVblanks + 2, u8{0});
         patcher.Write(SkipStretch, jump_always);
         patcher.Write(SkipRounding, jump_always);
     }
-    LOG_INFO(Loader, "Output {}x{}, scene height {}, anisotropic filtering {}x", output.width,
-             output.height, render_height, settings.anisotropy);
+    LOG_INFO(Loader,
+             "Output {}x{}, scene height {}, anisotropic filtering {}x, render targets {} MB",
+             output.width, output.height, render_height, settings.anisotropy, pool_size / 1_MB);
 }
 
 } // namespace Port

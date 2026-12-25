@@ -24,7 +24,9 @@ MemoryManager::MemoryManager()
 
     // Construct vma_map using the regions reserved by the address space
     vm_map.Init(impl.GetUsableRegions(), sdk_version);
-    flex_pool.Init(ORBIS_KERNEL_TOTAL_MEM, 8_GB - ORBIS_KERNEL_TOTAL_MEM);
+    // Flexible memory lies behind all direct memory, including any extra.
+    flex_pool.Init(ORBIS_KERNEL_TOTAL_MEM + EmulatorSettings.GetExtraDmemInMBytes() * 1_MB,
+                   8_GB - ORBIS_KERNEL_TOTAL_MEM);
 
     const bool is_neo = ::Libraries::Kernel::sceKernelIsNeoMode();
     const bool is_devkit = EmulatorSettings.IsDevKit();
