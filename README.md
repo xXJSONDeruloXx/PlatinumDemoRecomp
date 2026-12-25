@@ -11,6 +11,7 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
 ## What it adds
 
 - **Any resolution and shape**, ultrawide included, with a render scale from 25 % to 200 %
+- **An interface that fits ultrawide**: in the corners of the screen, or centred as on a 16:9 one
 - **DLSS and FSR** in place of the game's own antialiasing, or that one if you prefer it
 - **Frame rates up to 360 FPS**, with the game at its normal speed
 - **Mouse and keyboard**: the mouse turns the camera directly instead of pretending to be a stick, all keys can be
@@ -20,6 +21,8 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
   you switch
 - **Settings inside the game** with F1, or View and Menu on a controller. Most changes show at once.
 - Anisotropic filtering, borderless fullscreen, VSync
+
+![The interface in the corners of an ultrawide picture](docs/images/hud-ultrawide.jpg)
 
 ![The fight with the Iron Giant](docs/images/boss.webp)
 
@@ -92,7 +95,6 @@ of time and replacing more of the engine with native code are the next goals.
 
 - Stutter when something appears for the first time.
 - The city runs far below the frame rate of the other places, because the processor holds it back.
-- The interface stays in the middle 16:9 part of an ultrawide picture.
 - With "Game's own" antialiasing, edges look rougher than with DLSS or FSR.
 - The store at the end of the demo is reported as closed. There is nothing left to order there.
 
