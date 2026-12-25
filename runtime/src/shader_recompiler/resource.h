@@ -16,6 +16,10 @@ static constexpr u32 NUM_IMAGES = 64;
 static constexpr u32 NUM_BUFFERS = 56;
 static constexpr u32 NUM_SAMPLERS = 16;
 static constexpr u32 NUM_FMASKS = 8;
+/// Descriptors bound for a table that the shader indexes with a value only the GPU knows.
+static constexpr u32 NUM_TABLE_IMAGES = 32;
+/// Upper bound of image descriptors for one draw, with every table and mip array expanded.
+static constexpr u32 NUM_IMAGE_BINDINGS = 512;
 
 using SharpLocation = u16;
 
@@ -138,12 +142,43 @@ struct ImageResource {
     MipStorageFallbackMode mip_fallback_mode{};
     SharpFetchPostOp post_op{};
     u32 post_op_dw1_mask{};
+    bool is_table{};
+    SharpFetch<AmdGpu::Buffer> table_fetch{};
+
+    /// Reads one slot of a descriptor table.
+    AmdGpu::Image GetTableSharp(const auto& info, u32 slot) const noexcept {
+        AmdGpu::Buffer table{};
+        if (!table_fetch.Fetch(info.flattened_ud_buf.data(), &table) || table.base_address == 0 ||
+            (slot + 1) * sizeof(AmdGpu::Image) > table.GetSize()) {
+            return AmdGpu::Image::Null(is_depth);
+        }
+        AmdGpu::Image image{};
+        std::memcpy(&image,
+                    reinterpret_cast<const u8*>(static_cast<uintptr_t>(table.base_address)) +
+                        slot * sizeof(AmdGpu::Image),
+                    sizeof(image));
+        return Finalize(image);
+    }
 
     constexpr AmdGpu::Image GetSharp(const auto& info) const noexcept {
+        if (is_table) {
+            // Every slot is sampled by the same instruction, so the first used one tells the type.
+            for (u32 slot = 0; slot < NUM_TABLE_IMAGES; ++slot) {
+                const auto image = GetTableSharp(info, slot);
+                if (image.Address() != 0) {
+                    return image;
+                }
+            }
+            return AmdGpu::Image::Null(is_depth);
+        }
         AmdGpu::Image image{};
         if (!Fetch(info.flattened_ud_buf.data(), &image)) {
             return AmdGpu::Image::Null(is_depth);
         }
+        return Finalize(image);
+    }
+
+    constexpr AmdGpu::Image Finalize(AmdGpu::Image image) const noexcept {
         if (post_op == SharpFetchPostOp::ConvertCubeTo2DArray) {
             image.type = u64(AmdGpu::ImageType::Color2DArray);
             image.depth = (image.depth + 1) * 6 - 1;
@@ -176,6 +211,10 @@ struct ImageResource {
     }
 
     u32 NumBindings(const auto& info) const {
+        if (is_table) {
+            // Constant, so that the layout does not depend on what the table holds right now.
+            return NUM_TABLE_IMAGES;
+        }
         const AmdGpu::Image tsharp = GetSharp(info);
         return (mip_fallback_mode == MipStorageFallbackMode::DynamicIndex)
                    ? (tsharp.last_level - tsharp.base_level + 1)

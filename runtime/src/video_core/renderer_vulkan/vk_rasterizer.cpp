@@ -921,6 +921,26 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
     for (u32 image_idx = 0; image_idx < stage.images.size(); ++image_idx) {
         const auto& image_desc = stage.images[image_idx];
         const auto tsharp = image_desc.GetSharp(stage);
+        if (image_desc.is_table) {
+            const auto view_type = tsharp.GetViewType(image_desc.is_array);
+            for (u32 slot = 0; slot < Shader::NUM_TABLE_IMAGES; ++slot) {
+                auto& [image_id, desc] = image_bindings[num_images++];
+                image_id = {};
+                const auto entry = image_desc.GetTableSharp(stage, slot);
+                if (entry.Address() == 0 || entry.GetViewType(image_desc.is_array) != view_type ||
+                    entry.GetDataFmt() == AmdGpu::DataFormat::FormatInvalid ||
+                    !magic_enum::enum_contains(entry.GetDataFmt()) ||
+                    !magic_enum::enum_contains(entry.GetNumberFmt()) ||
+                    !memory->IsValidGpuMapping(entry.Address(), 0)) {
+                    continue;
+                }
+                std::construct_at(&desc, entry, image_desc);
+                image_id = texture_cache.FindImage(desc);
+                texture_cache.GetImage(image_id).binding.is_bound = 1u;
+            }
+            write_image_descriptor(image_idx, Shader::NUM_TABLE_IMAGES, false);
+            continue;
+        }
         const auto data_fmt = tsharp.GetDataFmt();
         const auto num_fmt = tsharp.GetNumberFmt();
         if (tsharp.Address() == 0 || data_fmt == AmdGpu::DataFormat::FormatInvalid) {

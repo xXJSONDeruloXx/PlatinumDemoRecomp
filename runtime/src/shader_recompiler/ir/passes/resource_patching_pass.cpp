@@ -117,7 +117,8 @@ public:
                    desc.mip_fallback_mode == existing.mip_fallback_mode &&
                    desc.constant_mip_index == existing.constant_mip_index &&
                    desc.post_op == existing.post_op &&
-                   desc.post_op_dw1_mask == existing.post_op_dw1_mask;
+                   desc.post_op_dw1_mask == existing.post_op_dw1_mask &&
+                   desc.is_table == existing.is_table && desc.table_fetch == existing.table_fetch;
         })};
         auto& image = image_resources[index];
         image.is_atomic |= desc.is_atomic;
@@ -228,8 +229,36 @@ void PatchBufferSharp(const ResourceDiscovery& resource, Info& info, Descriptors
     inst.SetArg(0, ir.Imm32(buffer_binding));
 }
 
-void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors& descriptors,
-                     const Profile& profile) {
+/// Finds the descriptor table of a T# whose slot is computed by the shader from data only the GPU
+/// has. Returns the V# of the table, or nothing when the T# can be located on the CPU.
+static std::optional<SharpReference> FindImageTable(const SharpReference& tsharp) {
+    if (tsharp.num_dwords != 8 || tsharp.dwords[0].IsImmediate()) {
+        return {};
+    }
+    const IR::Inst* first = tsharp.dwords[0].Inst();
+    if (first->GetOpcode() != IR::Opcode::ReadConstBuffer || first->Arg(1).IsImmediate() ||
+        first->Flags<IR::BufferInstInfo>().flatbuf_off_dw != 0) {
+        return {};
+    }
+    const IR::Inst* handle = first->Arg(0).Inst();
+    SharpReference table{};
+    for (size_t i = 0; i < handle->NumArgs(); ++i) {
+        const IR::Value dword = handle->Arg(i);
+        if (const auto* source = dword.TryInst()) {
+            const bool is_user_data = source->GetOpcode() == IR::Opcode::GetUserData;
+            const bool is_flattened = source->GetOpcode() == IR::Opcode::ReadConst &&
+                                      source->Flags<SharpLocation>() != 0;
+            if (!is_user_data && !is_flattened) {
+                return {};
+            }
+        }
+        table.dwords[table.num_dwords++] = dword;
+    }
+    return table;
+}
+
+void PatchImageSharp(const ResourceDiscovery& resource, const std::optional<SharpReference>& table,
+                     Info& info, Descriptors& descriptors, const Profile& profile) {
     IR::Inst& inst = *resource.user;
 
     // Read image sharp.
@@ -252,6 +281,11 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
                                 ? resource.sharps[0].post_op_data.dw1_mask
                                 : 0u,
     };
+
+    if (table && !is_written) {
+        image_res.is_table = true;
+        image_res.table_fetch = ConstructSharpFetch<AmdGpu::Buffer>(*table);
+    }
 
     auto image = image_res.GetSharp(info);
     ASSERT(image.GetType() != AmdGpu::ImageType::Invalid);
@@ -325,6 +359,10 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
     u32 image_binding = descriptors.Add(image_res);
 
     IR::IREmitter ir{*inst.GetParent(), IR::Block::InstructionList::s_iterator_to(inst)};
+    if (image_res.is_table) {
+        const IR::U32 offset_dw{resource.sharps[0].dwords[0].Inst()->Arg(1)};
+        ir.ImageTableIndex(ir.Imm32(image_binding), ir.ShiftRightLogical(offset_dw, ir.Imm32(3)));
+    }
 
     if (inst.GetOpcode() == IR::Opcode::ImageSampleRaw) {
         auto& lod_prod = resource.sharps[1].post_op_data.lod_prod;
@@ -945,12 +983,20 @@ void ResourcePatchingPass(Shader::Info& info, const ResourceDiscoveryList& resou
     // Iterate over discovered resources and patch them after finding the sharp.
     // Pass 1: Track resource sharps
     Descriptors descriptors{info};
+    // Patching a buffer read drops its handle, so descriptor tables have to be found before that.
+    std::vector<std::optional<SharpReference>> tables;
+    tables.reserve(resources.size());
     for (const auto& usage : resources) {
+        tables.push_back(IsImageInstruction(*usage.user) ? FindImageTable(usage.sharps[0])
+                                                         : std::nullopt);
+    }
+    for (size_t i = 0; i < resources.size(); ++i) {
+        const auto& usage = resources[i];
         IR::Inst& inst = *usage.user;
         if (IsBufferInstruction(inst)) {
             PatchBufferSharp(usage, info, descriptors, profile);
         } else if (IsImageInstruction(inst)) {
-            PatchImageSharp(usage, info, descriptors, profile);
+            PatchImageSharp(usage, tables[i], info, descriptors, profile);
         }
     }
 
