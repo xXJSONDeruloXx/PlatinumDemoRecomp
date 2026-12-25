@@ -67,6 +67,19 @@ if (ARCHITECTURE STREQUAL "x86_64")
     add_compile_options(-march=x86-64-v3)
 endif()
 
+if (WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # Asserts and logs name their source file. Without this they would name the builder's folders too.
+    cmake_path(GET CMAKE_SOURCE_DIR PARENT_PATH PORT_ROOT)
+    cmake_path(NATIVE_PATH PORT_ROOT PORT_ROOT_NATIVE)
+    foreach (ROOT IN ITEMS "${PORT_ROOT}" "${PORT_ROOT_NATIVE}")
+        if (MSVC)
+            add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fmacro-prefix-map=${ROOT}=.>")
+        else()
+            add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fmacro-prefix-map=${ROOT}=.>")
+        endif()
+    endforeach()
+endif()
+
 cmake_host_system_information(RESULT PROC_INFO QUERY PROCESSOR_DESCRIPTION)
 
 message(STATUS "${PROC_INFO}")
