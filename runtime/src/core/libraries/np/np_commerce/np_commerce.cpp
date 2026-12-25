@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include "common/logging/log.h"
@@ -17,6 +18,20 @@ static Status g_dialog_status = Status::NONE;
 static s32 g_result_code = ORBIS_COMMON_DIALOG_RESULT_USER_CANCELED;
 static CommerceDialogState g_state;
 static CommerceDialogUi g_dialog;
+
+// There is no store to open, so to the game the player closes it soon. Not at once: games count on
+// the time it takes. This one opens its next window while the last one still closes, and then
+// waits forever for a window that nobody can see.
+static constexpr std::chrono::milliseconds StoreDuration{1500};
+static std::chrono::steady_clock::time_point g_open_time;
+
+static Status CurrentStatus() {
+    if (g_dialog_status == Status::RUNNING &&
+        std::chrono::steady_clock::now() - g_open_time >= StoreDuration) {
+        g_dialog_status = Status::FINISHED;
+    }
+    return g_dialog_status;
+}
 
 s32 PS4_SYSV_ABI sceNpCommerceDialogInitialize() {
     LOG_INFO(Lib_NpCommerce, "called");
@@ -39,7 +54,7 @@ s32 PS4_SYSV_ABI sceNpCommerceDialogTerminate() {
 
 s32 PS4_SYSV_ABI sceNpCommerceDialogClose() {
     LOG_INFO(Lib_NpCommerce, "called");
-    switch (g_dialog_status) {
+    switch (CurrentStatus()) {
     case Status::NONE:
         return static_cast<s32>(Error::NOT_INITIALIZED);
     case Status::INITIALIZED:
@@ -50,12 +65,13 @@ s32 PS4_SYSV_ABI sceNpCommerceDialogClose() {
         break;
     }
     g_dialog.Finish(CommerceResult::OK);
+    g_dialog_status = Status::FINISHED;
     return ORBIS_OK;
 }
 
 s8 PS4_SYSV_ABI sceNpCommerceDialogGetStatus() {
     LOG_DEBUG(Lib_NpCommerce, "called, status = {}", static_cast<u32>(g_dialog_status));
-    return static_cast<s8>(g_dialog_status);
+    return static_cast<s8>(CurrentStatus());
 }
 
 s32 PS4_SYSV_ABI sceNpCommerceDialogInitializeInternal() {
@@ -65,14 +81,14 @@ s32 PS4_SYSV_ABI sceNpCommerceDialogInitializeInternal() {
 
 s32 PS4_SYSV_ABI sceNpCommerceDialogUpdateStatus() {
     LOG_DEBUG(Lib_NpCommerce, "called, status = {}", static_cast<u32>(g_dialog_status));
-    return static_cast<s32>(g_dialog_status);
+    return static_cast<s32>(CurrentStatus());
 }
 
 s32 PS4_SYSV_ABI sceNpCommerceDialogGetResult(OrbisNpCommerceDialogResult* result) {
     if (result == nullptr) {
         return static_cast<s32>(Error::ARG_NULL);
     }
-    if (g_dialog_status != Status::FINISHED) {
+    if (CurrentStatus() != Status::FINISHED) {
         return static_cast<s32>(Error::NOT_FINISHED);
     }
     result->result = g_result_code;
@@ -135,8 +151,8 @@ s32 PS4_SYSV_ABI sceNpCommerceDialogOpen(const OrbisNpCommerceDialogParam* param
              param->mode, g_state.user_id, g_state.service_label, param->numTargets,
              g_state.features, g_state.targets.empty() ? "" : g_state.targets.front());
 
-    // There is no store to open, so to the game the player closed it.
-    g_dialog_status = Status::FINISHED;
+    g_open_time = std::chrono::steady_clock::now();
+    g_dialog_status = Status::RUNNING;
     g_result_code = ORBIS_COMMON_DIALOG_RESULT_USER_CANCELED;
     return ORBIS_OK;
 }
