@@ -22,6 +22,9 @@ void NoteInput(const SDL_Event& event);
 /// The device to show in prompts: the one chosen in the settings, or the one that was used last.
 Device ShownDevice();
 
+/// True when the last input came from the keyboard or the mouse.
+bool IsKeyboardInUse();
+
 /// Something the player does with a key. Names the button of the controller as in the file with the
 /// bindings.
 struct Action {

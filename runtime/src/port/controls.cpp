@@ -32,8 +32,8 @@ std::vector<Line> lines;
 std::atomic<std::uint32_t> version{};
 
 constexpr Action AllActions[]{
-    {"axis_left_y_minus", "Walk forward"},
-    {"axis_left_y_plus", "Walk back"},
+    {"axis_left_y_minus", "Walk forward, accelerate"},
+    {"axis_left_y_plus", "Walk back, brake"},
     {"axis_left_x_minus", "Walk left"},
     {"axis_left_x_plus", "Walk right"},
     {"l3", "Sprint"},
@@ -123,6 +123,10 @@ void NoteInput(const SDL_Event& event) {
     default:
         break;
     }
+}
+
+bool IsKeyboardInUse() {
+    return last_device == Device::Keyboard;
 }
 
 Device ShownDevice() {

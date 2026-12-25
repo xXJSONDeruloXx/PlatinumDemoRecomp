@@ -16,6 +16,7 @@
 #include "port/guest_patcher.h"
 #include "port/guest_patches.h"
 #include "port/interface_patch.h"
+#include "port/pedal_patch.h"
 
 namespace Port {
 
@@ -205,7 +206,7 @@ bool IsKnownVersion(const Patcher& patcher) {
     };
     if (!patcher.HoldsValue(FullHdMode, FullHd) ||
         !patcher.HoldsValue(FindMode, FindModeOriginal) || !IsKnownInterface(patcher) ||
-        !IsKnownCamera(patcher) ||
+        !IsKnownCamera(patcher) || !IsKnownPedals(patcher) ||
         !patcher.HoldsValue(LoadPoolSize + 1, OriginalPoolSize) ||
         !std::ranges::all_of(PoolBlockMasks, is_original) ||
         !std::ranges::all_of(PoolBlockShifts, is_original) ||
@@ -281,6 +282,7 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
     patcher.Write(FindMode, FindModeFixed);
     ScaleInterface(patcher, output);
     AttachMouseToCamera(patcher);
+    AttachKeysToPedals(patcher);
     patcher.LoadEcx(LoadSmallestHeight, static_cast<u32>(scene.height));
     patcher.LoadEcx(LoadAnisotropy, 16); // The setting is applied to the samplers.
     patcher.Write(AspectConstant, output.Aspect());

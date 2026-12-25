@@ -934,6 +934,8 @@ set(COMMON src/common/logging/classes.cpp
            src/port/button_sheet.h
            src/port/camera_patch.cpp
            src/port/camera_patch.h
+           src/port/pedal_patch.cpp
+           src/port/pedal_patch.h
            src/port/controls.cpp
            src/port/controls.h
            src/port/game_folder.cpp
