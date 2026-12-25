@@ -180,7 +180,7 @@ def main():
     events, shots, titles = parse_keys(args.keys), [], []
     commands = args.out / "commands"
     commands.write_text("", "utf-8")
-    obeyed, leaving = 0, False
+    obeyed, leaving, held = 0, False, set()
     with open(args.out / "stdout.log", "wb") as log:
         start = time.monotonic()
         game = subprocess.Popen(command, cwd=args.cwd, stdout=log, stderr=subprocess.STDOUT)
@@ -208,7 +208,10 @@ def main():
                 while events and events[0][0] <= now:
                     _, key, down = events.pop(0)
                     if hwnd:
+                        if down and key in held:
+                            send_key(hwnd, key, False)  # Two quick presses, not one long one.
                         send_key(hwnd, key, down)
+                        (held.add if down else held.discard)(key)
                 if now >= next_shot:
                     next_shot += args.every
                     image = capture(hwnd) if hwnd else None
