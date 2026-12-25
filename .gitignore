@@ -11,3 +11,4 @@ __pycache__/
 eboot.bin
 CUSA*/
 /build.log
+/deps/

@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Turns what the game's temporal antialiasing reads into what an upscaler reads: motion in pixels
+// for every pixel, and a copy of the depth that later passes cannot overwrite.
+
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform texture2D depth_in;
+layout(set = 0, binding = 1) uniform texture2D velocity_in;
+layout(set = 0, binding = 2, rg16f) uniform writeonly image2D motion_out;
+layout(set = 0, binding = 3, r32f) uniform writeonly image2D depth_out;
+
+layout(push_constant) uniform Constants {
+    mat4 to_previous; // From position on the screen and depth to the position a frame earlier.
+    vec2 size;
+    float use_velocity;
+};
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(size)))) {
+        return;
+    }
+    const float depth = texelFetch(depth_in, pixel, 0).x;
+    vec2 velocity = texelFetch(velocity_in, pixel, 0).xy;
+    vec2 motion;
+    if (velocity.y != 1.0 && use_velocity != 0.0) {
+        // Something that moves by itself. The game marks some of it by adding 4 to the distance.
+        if (abs(velocity.x) >= 4.0) {
+            velocity.x -= 4.0 * sign(velocity.x);
+        }
+        motion = velocity;
+    } else {
+        // The rest only moves with the camera.
+        const vec2 position = (vec2(pixel) + 0.5) / size;
+        const vec4 previous = to_previous * vec4(position, depth, 1.0);
+        motion = previous.xy / previous.w - position;
+    }
+    imageStore(motion_out, pixel, vec4(motion * size, 0.0, 0.0));
+    imageStore(depth_out, pixel, vec4(depth));
+}

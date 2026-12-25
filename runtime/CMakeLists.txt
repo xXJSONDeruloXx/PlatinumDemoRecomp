@@ -933,8 +933,13 @@ set(COMMON src/common/logging/classes.cpp
            src/port/guest_patches.h
            src/port/interface_patch.cpp
            src/port/interface_patch.h
+           src/port/library.h
            src/port/settings.cpp
            src/port/settings.h
+           src/port/upscaler.cpp
+           src/port/upscaler.h
+           src/port/upscaler_dlss.cpp
+           src/port/upscaler_fsr.cpp
 )
 
 if (ENABLE_DISCORD_RPC)
@@ -1533,7 +1538,7 @@ if (WIN32)
 
     # Disable ASLR so we can reserve the user area
     if (MSVC)
-        target_link_options(shadps4 PRIVATE /DYNAMICBASE:NO)
+        target_link_options(shadps4 PRIVATE /DYNAMICBASE:NO /MAP) # The map names crash addresses.
     else()
         target_link_options(shadps4 PRIVATE -Wl,--disable-dynamicbase)
     endif()
@@ -1567,6 +1572,17 @@ endif()
 add_compile_definitions(BOOST_ASIO_STANDALONE)
 
 target_include_directories(shadps4 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(shadps4 PRIVATE externals/fidelityfx-api/include)
+add_subdirectory(dlss_bridge)
+
+# FSR is a library that AMD built and signed. It is fetched by tools/fetch_upscalers.py.
+set(FSR_LIBRARY "${CMAKE_CURRENT_SOURCE_DIR}/../deps/fsr/PrebuiltSignedDLL/amd_fidelityfx_vk.dll"
+    CACHE FILEPATH "Path of amd_fidelityfx_vk.dll")
+if (EXISTS "${FSR_LIBRARY}")
+    add_custom_command(TARGET shadps4 POST_BUILD
+                       COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                               "${FSR_LIBRARY}" "$<TARGET_FILE_DIR:shadps4>")
+endif()
 
 # Shaders sources
 set(HOST_SHADERS_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/src/video_core/host_shaders)

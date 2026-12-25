@@ -42,6 +42,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
       texture_cache{instance, scheduler, runtime, liverpool_, buffer_cache, page_manager},
       liverpool{liverpool_}, memory{Core::Memory::Instance()},
       pipeline_cache{instance, scheduler, liverpool, buffer_cache.GetSparsePageShift()},
+      upscaler{instance, scheduler},
       host_markers_enabled{EmulatorSettings.IsVkHostMarkersEnabled()},
       guest_markers_enabled{EmulatorSettings.IsVkGuestMarkersEnabled()},
       submit_draw_interval{EmulatorSettings.GetSubmitDrawInterval()} {
@@ -202,7 +203,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
 
     PrepareRenderState(pipeline);
-    if (!BindResources(pipeline)) {
+    if (!BindResources(pipeline) || ApplyUpscaler(pipeline)) {
         return;
     }
     const auto state = BeginRendering(pipeline);
@@ -463,6 +464,66 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     }
 
     return true;
+}
+
+bool Rasterizer::ApplyUpscaler(const GraphicsPipeline* pipeline) {
+    const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    if (!fragment || (fragment->pgm_hash != Port::Upscaler::TemporalPass &&
+                      fragment->pgm_hash != Port::Upscaler::FinalPass)) {
+        return false;
+    }
+    if (!upscaler.IsEnabled()) {
+        return false;
+    }
+    const auto& images = stage_image_writes.front(); // The fragment stage comes first.
+    const u32 num_needed = fragment->pgm_hash == Port::Upscaler::TemporalPass ? 3 : 1;
+    for (u32 i = 0; i < num_needed; ++i) {
+        if (!image_bindings[images.first_image_binding + i].image_id) {
+            return false;
+        }
+    }
+    const auto image = [&](u32 index) -> VideoCore::Image& {
+        return texture_cache.GetImage(image_bindings[images.first_image_binding + index].image_id);
+    };
+    const auto view = [&](u32 index) {
+        return set_writes[images.first_set_write + index].pImageInfo->imageView;
+    };
+    const auto size = [](const VideoCore::Image& image) {
+        return vk::Extent2D{image.info.size.width, image.info.size.height};
+    };
+
+    if (fragment->pgm_hash == Port::Upscaler::TemporalPass) {
+        constexpr u32 depth = 0, velocity = 1, color = 2;
+        const auto scene_size = size(image(color));
+        std::array<float, 52> constants;
+        std::memcpy(
+            constants.data(),
+            std::bit_cast<const void*>(fragment->buffers[0].GetSharp(*fragment).base_address),
+            sizeof(constants));
+        const auto state = BeginRendering(pipeline);
+        runtime.FlushBarriers();
+        scheduler.BeginRendering(state);
+        upscaler.DrawScene(view(color), scene_size);
+        upscaler.KeepInputs(view(depth), view(velocity), scene_size, constants);
+        ResetBindings(false);
+        return true;
+    }
+
+    const auto& scene = image(0);
+    runtime.FlushBarriers();
+    const auto upscaled = upscaler.Upscale(
+        {
+            .image = scene.GetImage(),
+            .view = view(0),
+            .format = scene.backing->image.image_ci.format,
+            .size = size(scene),
+        },
+        size(texture_cache.GetImage(cb_descs[0].image_id)));
+    if (upscaled) {
+        const auto* info = set_writes[images.first_set_write].pImageInfo;
+        image_infos[info - image_infos.data()].imageView = upscaled;
+    }
+    return false;
 }
 
 void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {

@@ -28,6 +28,23 @@ namespace Core {
 
 #if defined(_WIN32)
 
+/// Log who called the code that crashed. tools/harness/where.py names the addresses.
+static void LogCallStack(CONTEXT context) {
+    for (int depth = 0; depth < 24 && context.Rip; ++depth) {
+        LOG_CRITICAL(Debug, "  from {:#x}", context.Rip);
+        DWORD64 base{};
+        const auto function = RtlLookupFunctionEntry(context.Rip, &base, nullptr);
+        if (!function) {
+            // The game's own code does not come with unwinding data.
+            break;
+        }
+        void* data{};
+        DWORD64 frame{};
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, context.Rip, function, &context, &data, &frame,
+                         nullptr);
+    }
+}
+
 static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
     using namespace Libraries::Kernel;
     const auto* signals = Signals::Instance();
@@ -143,6 +160,7 @@ static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
         use_static_windows_guest_red_zone_protection ? static_protection_exception : true;
     if (report_unhandled) {
         LOG_CRITICAL(Debug, "Unhandled Exception code {:#x} at {}", code, address);
+        LogCallStack(*pExp->ContextRecord);
         Common::Singleton<Core::Emulator>::Instance()->Shutdown();
     }
 
