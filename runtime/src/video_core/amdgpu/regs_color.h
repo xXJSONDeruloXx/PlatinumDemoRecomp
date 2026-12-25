@@ -117,6 +117,17 @@ struct ColorBufferMask {
         return (raw >> (buf_id * 4)) & 0xfu;
     }
 
+    /// Pixel shader exports are packed: export N goes to the Nth target enabled in the shader mask.
+    /// Returns that target, or -1 when fewer targets are enabled.
+    s32 TargetOfExport(u32 export_id) const {
+        for (u32 buf_id = 0; buf_id < 8; ++buf_id) {
+            if (GetMask(buf_id) != 0 && export_id-- == 0) {
+                return static_cast<s32>(buf_id);
+            }
+        }
+        return -1;
+    }
+
     void SetMask(u32 buf_id, u32 mask) {
         raw &= ~(0xf << (buf_id * 4));
         raw |= (mask << (buf_id * 4));

@@ -118,11 +118,12 @@ void Translator::ExportAlphaToMask(const IR::U32& level) {
 
 void Translator::ExportRenderTarget(const GcnInst& inst) {
     const auto& exp = inst.control.exp;
-    const IR::Attribute mrt{exp.target};
-    info.mrt_mask |= 1u << static_cast<u8>(mrt);
+    IR::Attribute mrt{exp.target};
+    const u32 export_id = static_cast<u32>(mrt) - static_cast<u32>(IR::Attribute::RenderTarget0);
+    info.mrt_mask |= 1u << export_id;
 
     // Dual source blending uses MRT1 for exporting src1
-    u32 color_buffer_idx = static_cast<u32>(mrt) - static_cast<u32>(IR::Attribute::RenderTarget0);
+    u32 color_buffer_idx = export_id;
     if (runtime_info.hw.fs.dual_source_blending && mrt == IR::Attribute::RenderTarget1) {
         color_buffer_idx = 0;
     }
@@ -137,6 +138,15 @@ void Translator::ExportRenderTarget(const GcnInst& inst) {
                     : AlphaToMaskLevel(ir.GetVectorReg<IR::F32>(IR::VectorReg(inst.src[3].code)));
         }
         ExportAlphaToMask(level);
+    }
+
+    if (!runtime_info.hw.fs.dual_source_blending) {
+        const s32 target = runtime_info.hw.fs.export_targets[export_id];
+        if (target < 0) {
+            return;
+        }
+        color_buffer_idx = static_cast<u32>(target);
+        mrt = IR::Attribute::RenderTarget0 + target;
     }
 
     const auto color_buffer = runtime_info.hw.fs.color_buffers[color_buffer_idx];

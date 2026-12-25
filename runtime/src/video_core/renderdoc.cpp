@@ -35,6 +35,11 @@ void LoadRenderDoc() {
 
     // Check if we are running by RDoc GUI
     HMODULE mod = GetModuleHandleA("renderdoc.dll");
+    std::array<wchar_t, MAX_PATH> library{};
+    if (!mod && GetEnvironmentVariableW(L"PORT_RENDERDOC", library.data(), MAX_PATH) != 0) {
+        // Set by the test harness, which also enables the capture layer.
+        mod = LoadLibraryW(library.data());
+    }
     if (!mod && EmulatorSettings.IsRenderdocEnabled()) {
         // If enabled in config, try to load RDoc runtime in offline mode
         HKEY h_reg_key;

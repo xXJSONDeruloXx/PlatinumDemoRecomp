@@ -243,6 +243,17 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
                 .default_value = u16(ps_inputs[i].default_value),
             };
         }
+        // Both the export format and the exports are packed, while targets keep their slots.
+        std::array<u32, Shader::MaxColorBuffers> export_of_target{0, 1, 2, 3, 4, 5, 6, 7};
+        for (u32 i = 0; i < Shader::MaxColorBuffers; i++) {
+            const s32 target = info.hw.fs.dual_source_blending
+                                   ? static_cast<s32>(i)
+                                   : regs.color_shader_mask.TargetOfExport(i);
+            info.hw.fs.export_targets[i] = static_cast<s8>(target);
+            if (target >= 0) {
+                export_of_target[target] = i;
+            }
+        }
         for (u32 i = 0; i < Shader::MaxColorBuffers; i++) {
             const auto& col_buf = regs.color_buffers[i];
             const auto data_format = col_buf.GetDataFmt();
@@ -260,7 +271,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
                 .swizzle = col_buf.Swizzle().raw,
                 .num_class = u16(AmdGpu::GetNumberClass(num_format)),
                 .num_conversion = u16(col_buf.GetNumberConversion()),
-                .export_format = u16(regs.color_export_format.GetFormat(i)),
+                .export_format = u16(regs.color_export_format.GetFormat(export_of_target[i])),
                 .blend_self_scale =
                     !col_buf.info.blend_bypass && regs.blend_control[i].NeedsSelfScale(),
                 .needs_unorm_fixup = needs_unorm_fixup,
@@ -588,7 +599,13 @@ bool PipelineCache::RefreshGraphicsStages() {
     bind_stage(HwStage::Fragment, SwStage::Fragment);
 
     const auto* fs_info = infos[static_cast<u32>(SwStage::Fragment)];
-    key.mrt_mask = fs_info ? fs_info->mrt_mask : 0u;
+    key.mrt_mask = 0;
+    for (u32 i = 0; fs_info && i < Shader::MaxColorBuffers; ++i) {
+        const s32 target = fs_export_targets[i];
+        if ((fs_info->mrt_mask & (1u << i)) != 0 && target >= 0) {
+            key.mrt_mask |= 1u << target;
+        }
+    }
     key.num_color_attachments = std::bit_width(key.mrt_mask);
 
     switch (regs.stage_enable.raw) {
@@ -719,6 +736,9 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
                                                 const Shader::ShaderParams& params,
                                                 Shader::Backend::Bindings& binding) {
     auto runtime_info = BuildRuntimeInfo(hw_stage, sw_stage);
+    if (sw_stage == SwStage::Fragment) {
+        fs_export_targets = runtime_info.hw.fs.export_targets;
+    }
     auto [it_pgm, new_program] = program_cache.try_emplace(params.hash);
     if (new_program) {
         it_pgm.value() = std::make_unique<Program>(hw_stage, sw_stage, params);

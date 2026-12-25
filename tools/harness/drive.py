@@ -45,7 +45,7 @@ user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, w
 PW_CLIENTONLY_FULLCONTENT = 3
 WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
 VK = {"enter": 0x0D, "esc": 0x1B, "space": 0x20, "tab": 0x09, "backspace": 0x08, "shift": 0x10,
-      "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "insert": 0x2D}
+      "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "insert": 0x2D, "f10": 0x79, "f12": 0x7B}
 EXTENDED = {"left", "up", "right", "down", "insert"}
 
 

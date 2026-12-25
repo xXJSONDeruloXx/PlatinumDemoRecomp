@@ -12,7 +12,7 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 102u;
+static constexpr u32 ShaderBinaryVersion = 103u;
 static constexpr u32 ShaderMetaVersion = 8u;
 static constexpr u32 PipelineKeyVersion = 5u;
 } // namespace Serialization
@@ -266,10 +266,13 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
     // at the exact position rather than append
 
     vk::ShaderModule module{};
+    const auto shader_name =
+        GetShaderName(program->info.hw_stage, program->info.pgm_hash, perm_idx);
 
     auto [it_pgm, new_program] = program_cache.try_emplace(program->info.pgm_hash);
     if (new_program) {
         module = CompileSPV(spv, instance.GetDevice());
+        SetObjectName(instance.GetDevice(), module, shader_name);
         it_pgm.value() = std::move(program);
     } else {
         const auto& it = std::ranges::find(it_pgm.value()->modules, spec, &Program::Module::spec);
@@ -288,6 +291,7 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
             module = it->module;
         } else {
             module = CompileSPV(spv, instance.GetDevice());
+        SetObjectName(instance.GetDevice(), module, shader_name);
         }
     }
     it_pgm.value()->InsertPermut(module, std::move(spec), perm_idx);
