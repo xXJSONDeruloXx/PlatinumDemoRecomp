@@ -139,6 +139,9 @@ public:
     /// Retrieves the image handle of the image with the provided attributes.
     [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false);
 
+    /// Of several images that hold the requested one as a level, keeps the one that is in use.
+    void DropOutdatedParents(const ImageInfo& info, SmallVector<ImageId, 8>& image_ids);
+
     /// Retrieves image whose address matches provided
     [[nodiscard]] ImageId FindImageFromRange(VAddr address, size_t size, bool ensure_valid = true);
 
@@ -417,6 +420,7 @@ private:
     absl::flat_hash_map<u64, SamplerId> samplers;
     absl::flat_hash_set<ImageId> download_images;
     u64 total_used_memory = 0;
+    u64 num_descriptions = 0;
     u64 trigger_gc_memory = 0;
     u64 pressure_gc_memory = 0;
     u64 critical_gc_memory = 0;
