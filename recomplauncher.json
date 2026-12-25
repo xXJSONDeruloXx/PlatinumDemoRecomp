@@ -1,0 +1,432 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Platinum Demo: Final Fantasy XV",
+  "repo": "xXJSONDeruloXx/PlatinumDemoRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your extracted copy of the demo (CUSA04568): the folder that holds eboot.bin and sce_sys",
+      "help": "The game reads it where it is: keep it there.",
+      "role": "game",
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "eboot.bin",
+        "ids": [
+          "CUSA04568"
+        ]
+      }
+    }
+  ],
+  "start": {
+    "program": [
+      "PlatinumDemoRecomp.exe"
+    ],
+    "args": [
+      "--game",
+      "{input:game}"
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/port.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "group": "Picture",
+      "help": "Size of the finished picture. The game's own menu (F1) has more.",
+      "choices": [
+        {
+          "label": "Same as the monitor",
+          "set": {
+            "output_width": "0",
+            "output_height": "0"
+          }
+        },
+        {
+          "label": "1280 x 720",
+          "set": {
+            "output_width": "1280",
+            "output_height": "720"
+          }
+        },
+        {
+          "label": "1920 x 1080",
+          "set": {
+            "output_width": "1920",
+            "output_height": "1080"
+          }
+        },
+        {
+          "label": "2560 x 1080",
+          "set": {
+            "output_width": "2560",
+            "output_height": "1080"
+          }
+        },
+        {
+          "label": "2560 x 1440",
+          "set": {
+            "output_width": "2560",
+            "output_height": "1440"
+          }
+        },
+        {
+          "label": "3440 x 1440",
+          "set": {
+            "output_width": "3440",
+            "output_height": "1440"
+          }
+        },
+        {
+          "label": "3840 x 1600",
+          "set": {
+            "output_width": "3840",
+            "output_height": "1600"
+          }
+        },
+        {
+          "label": "3840 x 2160",
+          "set": {
+            "output_width": "3840",
+            "output_height": "2160"
+          }
+        },
+        {
+          "label": "5120 x 1440",
+          "set": {
+            "output_width": "5120",
+            "output_height": "1440"
+          }
+        }
+      ],
+      "defaults": {
+        "output_width": "0",
+        "output_height": "0"
+      }
+    },
+    {
+      "id": "render_scale",
+      "label": "Render scale (%)",
+      "group": "Picture",
+      "help": "Size the 3D scene is drawn at. Below 100, DLSS or FSR restores the detail.",
+      "slider": {
+        "key": "render_scale",
+        "min": 25,
+        "max": 200,
+        "step": 5,
+        "format": "%g"
+      },
+      "defaults": {
+        "render_scale": "100"
+      }
+    },
+    {
+      "id": "upscaler",
+      "label": "Upscaling and antialiasing",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Automatic",
+          "set": {
+            "upscaler": "0"
+          }
+        },
+        {
+          "label": "NVIDIA DLSS",
+          "set": {
+            "upscaler": "1"
+          }
+        },
+        {
+          "label": "AMD FSR",
+          "set": {
+            "upscaler": "2"
+          }
+        },
+        {
+          "label": "Game's own",
+          "set": {
+            "upscaler": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "upscaler": "0"
+      }
+    },
+    {
+      "id": "anisotropy",
+      "label": "Anisotropic filtering",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "anisotropy": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "anisotropy": "2"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "anisotropy": "4"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "anisotropy": "8"
+          }
+        },
+        {
+          "label": "16x",
+          "set": {
+            "anisotropy": "16"
+          }
+        }
+      ],
+      "defaults": {
+        "anisotropy": "16"
+      }
+    },
+    {
+      "id": "fullscreen",
+      "label": "Fullscreen",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fullscreen": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "fullscreen": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "1"
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "group": "Display",
+      "help": "Fast shows the newest finished picture without tearing.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vsync": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "vsync": "1"
+          }
+        },
+        {
+          "label": "Fast",
+          "set": {
+            "vsync": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "vsync": "2"
+      }
+    },
+    {
+      "id": "fps_limit",
+      "label": "Frame rate limit",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "30 (console)",
+          "set": {
+            "fps_limit": "30"
+          }
+        },
+        {
+          "label": "60",
+          "set": {
+            "fps_limit": "60"
+          }
+        },
+        {
+          "label": "90",
+          "set": {
+            "fps_limit": "90"
+          }
+        },
+        {
+          "label": "120",
+          "set": {
+            "fps_limit": "120"
+          }
+        },
+        {
+          "label": "144",
+          "set": {
+            "fps_limit": "144"
+          }
+        },
+        {
+          "label": "165",
+          "set": {
+            "fps_limit": "165"
+          }
+        },
+        {
+          "label": "240",
+          "set": {
+            "fps_limit": "240"
+          }
+        },
+        {
+          "label": "360",
+          "set": {
+            "fps_limit": "360"
+          }
+        }
+      ],
+      "defaults": {
+        "fps_limit": "60"
+      }
+    },
+    {
+      "id": "show_fps",
+      "label": "Show the frame rate",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "show_fps": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "show_fps": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "show_fps": "0"
+      }
+    },
+    {
+      "id": "mouse_sensitivity",
+      "label": "Mouse sensitivity",
+      "group": "Controls",
+      "slider": {
+        "key": "mouse_sensitivity",
+        "min": 0.1,
+        "max": 5,
+        "step": 0.05,
+        "format": "%g"
+      },
+      "defaults": {
+        "mouse_sensitivity": "1"
+      }
+    },
+    {
+      "id": "mouse_invert_y",
+      "label": "Invert mouse up and down",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mouse_invert_y": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mouse_invert_y": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "mouse_invert_y": "0"
+      }
+    }
+  ],
+  "saves": [
+    "{data}/home",
+    "{data}/port.ini"
+  ],
+  "folders": {
+    "logs": [
+      {
+        "path": "{data}/log"
+      }
+    ],
+    "cache": [
+      {
+        "path": "{data}/cache"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "logs",
+      "label": "Open the log folder",
+      "open": "logs"
+    },
+    {
+      "id": "clear_cache",
+      "label": "Clear the shader cache",
+      "help": "The game makes it again while you play.",
+      "clear": "cache/CUSA04568"
+    }
+  ],
+  "looks": {
+    "graphics": "vulkan"
+  },
+  "mods": false,
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    },
+    "minimum": {
+      "cpu_features": [
+        "avx2"
+      ],
+      "ram": "16 GB"
+    },
+    "recommended": {
+      "cpu": "A fast 8-core processor",
+      "gpu": "NVIDIA GeForce RTX or AMD Radeon RX 6000 series",
+      "ram": "16 GB"
+    }
+  }
+}
