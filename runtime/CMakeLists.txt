@@ -218,7 +218,11 @@ set(EMULATOR_VERSION_MAJOR "0")
 set(EMULATOR_VERSION_MINOR "22")
 set(EMULATOR_VERSION_PATCH "1")
 
-set_source_files_properties(src/dist/shadps4.rc PROPERTIES COMPILE_DEFINITIONS "EMULATOR_VERSION_MAJOR=${EMULATOR_VERSION_MAJOR};EMULATOR_VERSION_MINOR=${EMULATOR_VERSION_MINOR};EMULATOR_VERSION_PATCH=${EMULATOR_VERSION_PATCH}")
+# The version of the port. tools/package.py checks that a release has it.
+set(PORT_VERSION_MAJOR "0")
+set(PORT_VERSION_MINOR "1")
+set(PORT_VERSION_PATCH "0")
+set_source_files_properties(src/dist/shadps4.rc PROPERTIES COMPILE_DEFINITIONS "PORT_VERSION_MAJOR=${PORT_VERSION_MAJOR};PORT_VERSION_MINOR=${PORT_VERSION_MINOR};PORT_VERSION_PATCH=${PORT_VERSION_PATCH}")
 
 set(APP_VERSION_NUM "${EMULATOR_VERSION_MAJOR}.${EMULATOR_VERSION_MINOR}.${EMULATOR_VERSION_PATCH}")
 set(APP_VERSION "${APP_VERSION_NUM} WIP")
@@ -940,6 +944,8 @@ set(COMMON src/common/logging/classes.cpp
            src/port/pedal_patch.h
            src/port/controls.cpp
            src/port/controls.h
+           src/port/dlss_files.cpp
+           src/port/dlss_files.h
            src/port/game_folder.cpp
            src/port/game_folder.h
            src/port/guest_patcher.h
@@ -1535,7 +1541,7 @@ elseif (${CMAKE_SYSTEM_NAME} STREQUAL "FreeBSD")
 endif()
 
 if (WIN32)
-    target_link_libraries(shadps4 PRIVATE mincore wepoll wbemuuid)
+    target_link_libraries(shadps4 PRIVATE mincore wepoll wbemuuid winhttp bcrypt)
 
     if (MSVC)
         # MSVC likes putting opinions on what people can use, disable:

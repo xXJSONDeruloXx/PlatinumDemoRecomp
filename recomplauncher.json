@@ -20,6 +20,14 @@
           "CUSA04568"
         ]
       }
+    },
+    {
+      "id": "dlss",
+      "label": "NVIDIA DLSS",
+      "help": "For GeForce RTX graphics cards. Without it, AMD FSR is used.",
+      "role": "runtime",
+      "shared": "nvidia.dlss",
+      "optional": true
     }
   ],
   "start": {
@@ -28,7 +36,8 @@
     ],
     "args": [
       "--game",
-      "{input:game}"
+      "{input:game}",
+      "--dlss={input:dlss}"
     ]
   },
   "config": [

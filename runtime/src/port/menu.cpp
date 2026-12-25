@@ -6,9 +6,11 @@
 #include <cmath>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_init.h>
+#include <SDL3/SDL_misc.h>
 #include <SDL3/SDL_video.h>
 #include <fmt/format.h>
 #include <imgui.h>
@@ -22,11 +24,13 @@
 #include "imgui/renderer/imgui_core.h"
 #include "port/button_sheet.h"
 #include "port/controls.h"
+#include "port/dlss_files.h"
 #include "port/guest_patches.h"
 #include "port/menu.h"
 #include "port/mouse.h"
 #include "port/settings.h"
 #include "port/test_input.h"
+#include "port/upscaler.h"
 
 namespace Port {
 
@@ -193,6 +197,9 @@ private:
         ImGui::PushClipRect(rows.Min, rows.Max, true);
         description.clear();
         first_row = true;
+        row_count = 0;
+        focus_again = std::exchange(focus_row, -1);
+        has_focused_row = false;
         Font(27);
         switch (tab) {
         case Picture:
@@ -216,6 +223,10 @@ private:
         ImGui::PopFont();
         ImGui::PopClipRect();
         rows_height = cursor + scroll - rows.Min.y;
+        if (!focus_first && !has_focused_row) {
+            // The chosen row is gone. Choose the one that took its place.
+            focus_row = std::min(focused_index, row_count - 1);
+        }
         WrapAround();
         DrawFooter(corner, size);
 
@@ -344,7 +355,8 @@ private:
         ImGui::SetCursorScreenPos(row.area.Min);
         row.pressed = ImGui::InvisibleButton(label, {width, height}, ImGuiButtonFlags_EnableNav);
         const ImGuiID id = ImGui::GetItemID();
-        if (focus_first && first_row) {
+        const int index = row_count++;
+        if ((focus_first && first_row) || index == focus_again) {
             ImGui::FocusItem();
         }
         if (first_row) {
@@ -358,11 +370,13 @@ private:
             ImGui::SetFocusID(id, ImGui::GetCurrentWindow());
         }
         row.focused = ImGui::IsItemFocused();
+        has_focused_row |= id == last_focused || row.focused;
         if (row.focused) {
             if (id != last_focused && !hovered) {
                 focused_row = row.area;
             }
             last_focused = id;
+            focused_index = index;
             description = about;
             list->AddRectFilled(row.area.Min, row.area.Max, Highlight, 4 * unit);
             list->AddRectFilled(row.area.Min, {row.area.Min.x + 4 * unit, row.area.Max.y}, Accent,
@@ -518,6 +532,7 @@ private:
                {"Automatic", "NVIDIA DLSS", "AMD FSR", "Game's own"},
                "What smooths edges and fills in detail below 100 % render scale. Automatic takes "
                "DLSS where it works and FSR elsewhere.");
+        DrawDlssDownload();
 
         static constexpr std::array levels{1, 2, 4, 8, 16};
         int level = static_cast<int>(std::ranges::lower_bound(levels, settings.anisotropy) -
@@ -527,6 +542,39 @@ private:
             settings.anisotropy = levels[level];
         }
         DrawRestart();
+    }
+
+    /// DLSS can't come with the port, so the player can get it from here.
+    void DrawDlssDownload() {
+        const int upscaler = GetSettings().upscaler;
+        if (!IsDlssMissing() ||
+            (upscaler != Settings::UpscalerAuto && upscaler != Settings::UpscalerDlss)) {
+            return;
+        }
+        if (DlssFiles::GetState() == DlssFiles::State::Downloading) {
+            Note(Accent, fmt::format("Downloading DLSS: {:.0f} %", DlssFiles::Progress() * 100));
+            return;
+        }
+        if (DlssFiles::GetState() == DlssFiles::State::Failed) {
+            Note(Warning, fmt::format("DLSS was not downloaded. {}", DlssFiles::Problem()));
+        }
+        if (!shows_dlss_license) {
+            shows_dlss_license =
+                Button("Get DLSS from NVIDIA...",
+                       "Your graphics card can use it, but its license doesn't allow this program "
+                       "to bring it along. Until then FSR is used.");
+            return;
+        }
+        Note(Dim, "DLSS is made by NVIDIA and has a license of its own.");
+        if (Button("Read NVIDIA's license", "Opens it in your browser.")) {
+            SDL_RunOnMainThread([](void*) { SDL_OpenURL(DlssFiles::LicenseUrl); }, nullptr, false);
+        }
+        if (Button("Accept the license and download",
+                   "Downloads one file from NVIDIA's page on github.com, about 59 MB. It is used "
+                   "at once.")) {
+            shows_dlss_license = false;
+            DlssFiles::Download();
+        }
     }
 
     void DrawDisplay() {
@@ -622,6 +670,11 @@ private:
     bool was_open{};
     bool focus_first{};
     bool first_row{};
+    int row_count{};
+    int focused_index{};
+    int focus_again = -1; ///< The row to choose in this frame.
+    int focus_row = -1;   ///< The one to choose in the next.
+    bool has_focused_row{};
     float unit = 1;
     float font_scale = 1;
     float left{};
@@ -629,6 +682,7 @@ private:
     float cursor{};
     float scroll{};
     float rows_height{};
+    bool shows_dlss_license{};
     ImRect focused_row{}; ///< Set when another row was chosen without the mouse.
     ImGuiID last_focused{};
     ImGuiID first_id{};
@@ -674,6 +728,11 @@ static bool ChooseKey(const SDL_Event& event) {
 
 bool Menu::HandleEvent(SDL_Event& event) {
     Controls::NoteInput(event);
+    if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
+        !event.key.windowID) {
+        // Keys that the test harness sends while another window is in front.
+        event.key.windowID = SDL_GetWindowID(window);
+    }
     if (ChooseKey(event)) {
         return true;
     }
@@ -714,17 +773,8 @@ bool Menu::HandleEvent(SDL_Event& event) {
         event.gaxis.value = 0;
         return false;
     case SDL_EVENT_KEY_DOWN:
-        if (!event.key.windowID) {
-            // Keys that the test harness sends while another window is in front.
-            event.key.windowID = SDL_GetWindowID(window);
-        }
         ImGui::Core::ProcessEvent(&event);
         return true;
-    case SDL_EVENT_KEY_UP:
-        if (!event.key.windowID) {
-            event.key.windowID = SDL_GetWindowID(window);
-        }
-        return false;
     case SDL_EVENT_TEXT_INPUT:
     case SDL_EVENT_MOUSE_MOTION:
     case SDL_EVENT_MOUSE_WHEEL:

@@ -59,6 +59,9 @@ public:
 std::unique_ptr<UpscalerBackend> CreateFsr(const Vulkan::Instance& instance);
 std::unique_ptr<UpscalerBackend> CreateDlss(const Vulkan::Instance& instance);
 
+/// True when the graphics card can do DLSS, but its library is missing.
+bool IsDlssMissing();
+
 /// The device extensions DLSS needs on top of those of the runtime.
 std::span<const char* const> DlssDeviceExtensions();
 
@@ -116,6 +119,7 @@ private:
     Vulkan::Scheduler& scheduler;
 
     int choice{-1}; ///< The setting the backend was made for.
+    int dlss_version{};
     std::unique_ptr<UpscalerBackend> backend;
     bool ready{}; ///< The backend is set up for the current sizes.
 

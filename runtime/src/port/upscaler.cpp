@@ -6,6 +6,7 @@
 
 #include "common/assert.h"
 #include "common/logging/log.h"
+#include "port/dlss_files.h"
 #include "port/settings.h"
 #include "port/upscaler.h"
 #include "video_core/host_shaders/copy_color_frag.h"
@@ -74,8 +75,9 @@ Upscaler::~Upscaler() = default;
 
 bool Upscaler::IsEnabled() {
     const int wanted = GetSettings().upscaler;
-    if (choice != wanted) {
+    if (choice != wanted || dlss_version != DlssFiles::Version()) {
         choice = wanted;
+        dlss_version = DlssFiles::Version();
         scheduler.Finish();
         backend.reset();
         outgrown.clear();

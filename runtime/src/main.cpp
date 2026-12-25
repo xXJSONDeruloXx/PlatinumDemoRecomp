@@ -25,6 +25,7 @@
 #include "core/user_settings.h"
 #include "emulator.h"
 #include "imgui/big_picture/big_picture.h"
+#include "port/dlss_files.h"
 #include "port/game_folder.h"
 #include "port/settings.h"
 
@@ -81,6 +82,8 @@ int main(int argc, char* argv[]) {
     std::optional<std::filesystem::path> addGameFolder;
     std::optional<std::filesystem::path> setAddonFolder;
     std::optional<std::string> patchFile;
+    std::optional<std::string> dlssFile;
+    bool acceptNvidiaLicense = false;
 
     std::vector<std::pair<std::filesystem::path, std::string>> mounts;
     static std::vector<std::string> env_vars;
@@ -89,6 +92,11 @@ int main(int argc, char* argv[]) {
     app.add_option("guest_arg", gamePath, "Game path or ID"); // positional
     app.add_option("-g,--game", gamePath, "Game path or ID");
     app.add_option("-p,--patch", patchFile, "Patch file to apply");
+    app.add_option("--dlss", dlssFile, "Use this nvngx_dlss.dll");
+    auto* const getDlss = app.add_flag("--get-dlss", "Download DLSS from NVIDIA and quit");
+    app.add_flag("--accept-nvidia-license", acceptNvidiaLicense,
+                 "I accept the license of DLSS (needed for --get-dlss)")
+        ->needs(getDlss);
     app.add_flag("-i,--ignore-game-patch", ignoreGamePatch,
                  "Disable automatic loading of game patches");
 
@@ -141,6 +149,19 @@ int main(int argc, char* argv[]) {
         }
     } catch (const CLI::ParseError& e) {
         return app.exit(e);
+    }
+
+    if (getDlss->count()) {
+        if (!acceptNvidiaLicense) {
+            std::cout << "DLSS has a license of its own: " << Port::DlssFiles::LicenseUrl
+                      << std::endl
+                      << "Add --accept-nvidia-license if you accept it." << std::endl;
+            return 1;
+        }
+        return Port::DlssFiles::DownloadAndReport();
+    }
+    if (dlssFile && !dlssFile->empty()) {
+        Port::DlssFiles::Use(reinterpret_cast<const char8_t*>(dlssFile->c_str()));
     }
 
     if (waitPid)

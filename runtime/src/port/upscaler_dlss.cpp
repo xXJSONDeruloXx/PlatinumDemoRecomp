@@ -6,6 +6,7 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "dlss_bridge/dlss_bridge.h"
+#include "port/dlss_files.h"
 #include "port/library.h"
 #include "port/upscaler.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -46,13 +47,12 @@ public:
         }
     }
 
-    bool Start(const Vulkan::Instance& instance) {
+    bool Start(const Vulkan::Instance& instance, const std::filesystem::path& folder) {
         if (!version || !start || !resize || !evaluate || !stop ||
             version() != DLSS_BRIDGE_VERSION) {
             LOG_ERROR(Render_Vulkan, "dlss_bridge.dll belongs to another version");
             return false;
         }
-        const std::filesystem::path folder{reinterpret_cast<const char8_t*>(SDL_GetBasePath())};
         const auto logs = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
         const auto library_folder = folder.wstring();
         const auto data_folder = logs.wstring();
@@ -114,7 +114,13 @@ private:
     u32 last_error{};
 };
 
+std::atomic_bool is_missing{};
+
 } // namespace
+
+bool IsDlssMissing() {
+    return is_missing;
+}
 
 std::span<const char* const> DlssDeviceExtensions() {
     static constexpr std::array names{"VK_NVX_binary_import", "VK_NVX_image_view_handle"};
@@ -130,8 +136,14 @@ std::unique_ptr<UpscalerBackend> CreateDlss(const Vulkan::Instance& instance) {
         LOG_INFO(Render_Vulkan, "DLSS is missing: there is no dlss_bridge.dll");
         return nullptr;
     }
+    const auto folder = DlssFiles::Find();
+    is_missing = !folder;
+    if (!folder) {
+        LOG_INFO(Render_Vulkan, "DLSS is missing: there is no nvngx_dlss.dll");
+        return nullptr;
+    }
     auto dlss = std::make_unique<Dlss>(std::move(library));
-    return dlss->Start(instance) ? std::move(dlss) : nullptr;
+    return dlss->Start(instance, *folder) ? std::move(dlss) : nullptr;
 }
 
 } // namespace Port
