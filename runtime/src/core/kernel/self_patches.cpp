@@ -11,6 +11,7 @@
 #include "core/kernel/kernel.h"
 #include "core/kernel/self_patches.h"
 #include "core/loader/dwarf.h"
+#include "port/guest_patches.h"
 
 namespace Core::SelfPatches {
 
@@ -28,6 +29,7 @@ void SetMainImage(std::string_view name, VAddr image_base, u64 image_size) {
     MemoryPatcher::g_eboot_image_size = image_size;
     MemoryPatcher::g_eboot_name = name;
     MemoryPatcher::OnGameLoaded();
+    Port::PatchGuest(image_base, image_size, Port::GetSettings(), Port::MonitorSize());
 }
 
 #ifdef ARCH_X86_64

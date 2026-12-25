@@ -9,6 +9,7 @@
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/videoout/driver.h"
 #include "core/libraries/videoout/videoout_error.h"
+#include "port/settings.h"
 #include "imgui/renderer/imgui_core.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
@@ -337,8 +338,13 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {
-    const std::chrono::nanoseconds vblank_period(1000000000 /
-                                                 EmulatorSettings.GetVblankFrequency());
+    // The game asks for a new picture on every second vblank, which is 30 FPS on the console. Above
+    // that it gets one on every vblank, and the vblanks come at the chosen rate.
+    const int fps_limit = Port::GetSettings().fps_limit;
+    const bool every_vblank = fps_limit > 30;
+    const std::chrono::nanoseconds vblank_period(1000000000 / (every_vblank ? fps_limit : 60));
+    u64 flips = 0;
+    auto measured_from = std::chrono::steady_clock::now();
 
     Common::SetCurrentThreadName("shadPS4:PresentThread");
     Common::SetCurrentThreadRealtime(vblank_period);
@@ -366,7 +372,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 
         // Check if it's time to take a request.
         auto& vblank_status = main_port.vblank_status;
-        if (vblank_status.count % (main_port.flip_rate + 1) == 0) {
+        if (every_vblank || vblank_status.count % (main_port.flip_rate + 1) == 0) {
             const auto request = receive_request();
             if (!request) {
                 if (timer.GetTotalWait().count() < 0) { // Dont draw too fast
@@ -379,6 +385,15 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             } else {
                 Flip(request);
                 FRAME_END;
+                ++flips;
+                const auto now = std::chrono::steady_clock::now();
+                const std::chrono::duration<double> elapsed = now - measured_from;
+                if (elapsed.count() >= 5.0) {
+                    LOG_INFO(Lib_VideoOut, "Frame rate: {:.1f} FPS (game flip rate {})",
+                             flips / elapsed.count(), main_port.flip_rate);
+                    flips = 0;
+                    measured_from = now;
+                }
             }
         }
 

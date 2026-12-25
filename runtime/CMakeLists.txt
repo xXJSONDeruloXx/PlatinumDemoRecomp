@@ -928,6 +928,10 @@ set(COMMON src/common/logging/classes.cpp
            src/common/scm_rev.h
            src/common/key_manager.cpp
            src/common/key_manager.h
+           src/port/guest_patches.cpp
+           src/port/guest_patches.h
+           src/port/settings.cpp
+           src/port/settings.h
 )
 
 if (ENABLE_DISCORD_RPC)

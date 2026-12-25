@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <fstream>
+#include <string_view>
+
+#include "port/settings.h"
+
+namespace Port {
+
+namespace {
+
+constexpr int MinHeight = 360;
+constexpr int MaxHeight = 4320;
+
+/// Calls visit(name, member) for every setting, so that loading and saving cannot drift apart.
+template <typename Self, typename Visitor>
+void VisitAll(Self& self, Visitor&& visit) {
+    visit("output_width", self.output_width);
+    visit("output_height", self.output_height);
+    visit("render_scale", self.render_scale);
+    visit("anisotropy", self.anisotropy);
+    visit("fps_limit", self.fps_limit);
+    visit("mouse_sensitivity", self.mouse_sensitivity);
+    visit("mouse_invert_y", self.mouse_invert_y);
+    visit("show_fps", self.show_fps);
+}
+
+std::string_view Trim(std::string_view text) {
+    const auto first = text.find_first_not_of(" \t\r");
+    if (first == text.npos) {
+        return {};
+    }
+    return text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
+}
+
+void Parse(std::string_view text, bool& value) {
+    value = text == "1" || text == "true";
+}
+
+template <typename T>
+void Parse(std::string_view text, T& value) {
+    T parsed{};
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
+    if (error == std::errc{}) {
+        value = parsed;
+    }
+}
+
+} // namespace
+
+Settings::Size Settings::Output(Size monitor) const {
+    if (output_width > 0 && output_height > 0) {
+        return {output_width, output_height};
+    }
+    return monitor;
+}
+
+int Settings::RenderHeight(Size output) const {
+    // Even sizes only: the engine makes half resolution targets from this.
+    const int height = output.height * render_scale / 100;
+    return std::clamp(height, MinHeight, MaxHeight) & ~1;
+}
+
+void Settings::Clamp() {
+    if (output_width < 640 || output_width > 7680 || output_height < MinHeight ||
+        output_height > MaxHeight) {
+        output_width = output_height = 0;
+    }
+    output_width &= ~1;
+    output_height &= ~1;
+    render_scale = std::clamp(render_scale, 25, 200);
+    anisotropy = std::clamp(anisotropy, 1, 16);
+    fps_limit = std::clamp(fps_limit, 30, 360);
+    mouse_sensitivity =
+        std::isfinite(mouse_sensitivity) ? std::clamp(mouse_sensitivity, 0.05f, 10.0f) : 1.0f;
+}
+
+void Settings::Load(const std::filesystem::path& file) {
+    std::ifstream stream{file};
+    for (std::string line; std::getline(stream, line);) {
+        const std::string_view text = Trim(line);
+        const auto equals = text.find('=');
+        if (text.empty() || text.front() == '#' || equals == text.npos) {
+            continue;
+        }
+        const auto key = Trim(text.substr(0, equals));
+        const auto value = Trim(text.substr(equals + 1));
+        VisitAll(*this, [&](std::string_view name, auto& member) {
+            if (name == key) {
+                Parse(value, member);
+            }
+        });
+    }
+    Clamp();
+}
+
+bool Settings::Save(const std::filesystem::path& file) const {
+    // Write beside the file and swap it in, so that a crash cannot leave half a file.
+    auto temporary = file;
+    temporary += ".tmp";
+    {
+        std::ofstream stream{temporary, std::ios::trunc};
+        VisitAll(*this, [&](std::string_view name, const auto& member) {
+            stream << name << " = " << member << '\n';
+        });
+        if (!stream.flush()) {
+            return false;
+        }
+    }
+    std::error_code error;
+    std::filesystem::rename(temporary, file, error);
+    return !error;
+}
+
+Settings& GetSettings() {
+    static Settings settings;
+    return settings;
+}
+
+} // namespace Port

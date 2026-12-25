@@ -56,6 +56,7 @@
 #include "core/libraries/usbd/usbstorage.h"
 #include "core/user_settings.h"
 #include "emulator.h"
+#include "port/settings.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderdoc.h"
 
@@ -504,6 +505,7 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     }
 
     EmulatorSettings.Load(id);
+    Port::GetSettings().Load(Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "port.ini");
     // Switch to configured log
     Common::Log::Switch((!id.empty() && EmulatorSettings.IsLogSeparate()) ? id + ".log"
                                                                           : "shad_log.txt",

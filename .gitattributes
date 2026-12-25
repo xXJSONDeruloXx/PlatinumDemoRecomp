@@ -1,2 +1,2 @@
-/runtime/** -text
+/runtime/** text=auto
 *.bat text eol=crlf
