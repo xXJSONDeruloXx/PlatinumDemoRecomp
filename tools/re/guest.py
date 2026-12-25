@@ -4,6 +4,8 @@
     python guest.py EBOOT xref ADDRESS...      code that refers to an address (RIP-relative)
     python guest.py EBOOT dis ADDRESS [COUNT]  disassemble, naming the strings that are referred to
     python guest.py EBOOT func ADDRESS         start of the function that holds an address
+    python guest.py EBOOT ptr ADDRESS...       data that points to an address (such as vtable slots)
+    python guest.py EBOOT at PLACE...          the address that a pointer in the data holds
     python guest.py EBOOT calls PATTERN        calls to imported system functions with a matching name
 
 Addresses are hexadecimal and relative to the image base (the runtime loads the image at 0x800000000).
@@ -89,6 +91,18 @@ class Image:
             name = names + struct.unpack_from("<I", self.data, symbols + (info >> 32) * 24)[0]
             yield place, self.data[name:name + 11].decode()
 
+    @cached_property
+    def pointers(self):
+        """Pointers in the data that the loader relocates: place -> address."""
+        tags = {}
+        for tag, value in struct.iter_unpack("<QQ", self.data[self.dynamic:self.dynamic + self.dynamic_size]):
+            if tag == 0:
+                break
+            tags[tag] = value
+        relocations, size = self.dynlib + tags[0x6100002F], tags[0x61000031]
+        return {place: addend for place, info, addend in struct.iter_unpack("<QQq", self.data[relocations:relocations + size])
+                if info & 0xFFFFFFFF == 8}
+
     def calls(self, pointer):
         """Calls and jumps to an import, through its `jmp [rip+pointer]` stub."""
         stubs = [place - 2 for place in self.xrefs(pointer) if self.read(place - 2, 2) == b"\xff\x25"]
@@ -139,6 +153,13 @@ def main():
             if re.search(args[0], name):
                 found = [f"{call:x} (in {image.function(call) or 0:x})" for call in image.calls(pointer)]
                 print(f"{name}: {', '.join(found) or 'no direct calls'}")
+    elif command == "ptr":
+        for arg in args:
+            places = [f"{place:x}" for place, address in image.pointers.items() if address == int(arg, 16)]
+            print(f"{arg}: {' '.join(places) or 'no pointers'}")
+    elif command == "at":
+        for arg in args:
+            print(f"{arg}: {image.pointers.get(int(arg, 16), 0):x}")
     elif command == "func":
         print(f"{image.function(int(args[0], 16)):x}")
 
