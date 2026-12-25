@@ -7,6 +7,7 @@
 #include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_video.h>
 
+#include "imgui/renderer/imgui_core.h"
 #include "port/menu.h"
 #include "port/mouse.h"
 
@@ -52,7 +53,9 @@ void Mouse::Update() {
     SDL_RunOnMainThread(
         [](void*) {
             Take();
-            SDL_SetWindowRelativeMouseMode(window, !Menu::IsOpen());
+            // Dialogs like the one that asks for a name can be clicked.
+            const bool has_pointer = Menu::IsOpen() || ImGui::Core::IsGamepadInputCaptured();
+            SDL_SetWindowRelativeMouseMode(window, !has_pointer);
         },
         nullptr, false);
 }

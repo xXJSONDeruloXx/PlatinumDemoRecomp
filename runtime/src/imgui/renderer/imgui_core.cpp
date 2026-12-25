@@ -20,6 +20,7 @@
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_vulkan.h"
 #include "imgui_internal.h"
+#include "port/mouse.h"
 #include "sdl_window.h"
 #include "texture_manager.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
@@ -48,6 +49,7 @@ namespace Core {
 
 void AcquireGamepadInputCapture() {
     force_gamepad_input_capture_count.fetch_add(1, std::memory_order_relaxed);
+    Port::Mouse::Update();
 }
 
 void ReleaseGamepadInputCapture() {
@@ -55,6 +57,7 @@ void ReleaseGamepadInputCapture() {
     while (expected != 0) {
         if (force_gamepad_input_capture_count.compare_exchange_weak(
                 expected, expected - 1, std::memory_order_relaxed, std::memory_order_relaxed)) {
+            Port::Mouse::Update();
             return;
         }
     }
@@ -208,8 +211,9 @@ bool ProcessEvent(SDL_Event* event) {
         if (IsGamepadInputCaptured()) {
             // Keep keyboard events flowing through the regular input-binding path while IME/OSK
             // captures gamepad input, so keyboard equivalents of pad buttons still update the
-            // virtual controller state.
-            return false;
+            // virtual controller state. Not while the player types into the text field: a letter
+            // must not press a button as well.
+            return GetIO().WantTextInput;
         }
         const auto& io = GetIO();
         return io.WantCaptureKeyboard && io.Ctx->NavWindow != nullptr &&

@@ -29,6 +29,7 @@
 #include "core/tls.h"
 #include "imgui/imgui_std.h"
 #include "imgui/renderer/imgui_core.h"
+#include "port/controls.h"
 
 using namespace ImGui;
 
@@ -2040,7 +2041,8 @@ void ImeDialogUi::Draw() {
                 }
             }
         }
-        cancel_pressed |= cancel_composition_key;
+        cancel_pressed |= cancel_composition_key ||
+                          (native_input_active && IsKeyPressed(ImGuiKey_Escape, false));
         accept_pressed |= std::exchange(native_accept_pressed, false);
         if (state->composition.Active() && accept_pressed) {
             ConfirmComposition();
@@ -2145,6 +2147,10 @@ bool ImeDialogUi::DrawInputText(const Libraries::Ime::ImePanelMetrics& metrics,
         pending_input_selection_apply = false;
         state->caret_dirty = false;
     }
+    if (native_input_active && Port::Controls::IsKeyboardInUse() && GetActiveID() == 0 &&
+        !IsMouseDown(ImGuiMouseButton_Left)) {
+        state->caret_dirty = true; // Go on typing after a click on one of the keys on screen.
+    }
     if (request_input_focus) {
         SetKeyboardFocusHere();
         request_input_focus = false;
@@ -2243,7 +2249,8 @@ bool ImeDialogUi::DrawInputText(const Libraries::Ime::ImePanelMetrics& metrics,
     }
     PopStyleColor(4);
     const bool hovered = IsItemHovered();
-    if (IsMouseClicked(ImGuiMouseButton_Left, false) && !hovered && native_input_active) {
+    if (IsMouseClicked(ImGuiMouseButton_Left, false) && !hovered && native_input_active &&
+        !Port::Controls::IsKeyboardInUse()) {
         native_input_active = false;
     }
     return pointer_selection_enabled && (hovered || IsItemActive() || clicked_input);
@@ -2273,6 +2280,10 @@ bool ImeDialogUi::DrawMultiLineInputText(const Libraries::Ime::ImePanelMetrics& 
         request_input_select_all = false;
         pending_input_selection_apply = false;
         state->caret_dirty = false;
+    }
+    if (native_input_active && Port::Controls::IsKeyboardInUse() && GetActiveID() == 0 &&
+        !IsMouseDown(ImGuiMouseButton_Left)) {
+        state->caret_dirty = true; // Go on typing after a click on one of the keys on screen.
     }
     if (request_input_focus) {
         SetKeyboardFocusHere();
@@ -2372,7 +2383,8 @@ bool ImeDialogUi::DrawMultiLineInputText(const Libraries::Ime::ImePanelMetrics& 
     }
     PopStyleColor(4);
     const bool hovered = IsItemHovered();
-    if (IsMouseClicked(ImGuiMouseButton_Left, false) && !hovered && native_input_active) {
+    if (IsMouseClicked(ImGuiMouseButton_Left, false) && !hovered && native_input_active &&
+        !Port::Controls::IsKeyboardInUse()) {
         native_input_active = false;
     }
     return pointer_selection_enabled && (hovered || IsItemActive() || clicked_input);

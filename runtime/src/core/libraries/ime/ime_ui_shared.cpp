@@ -22,6 +22,7 @@
 #include "core/libraries/ime/ime_kb_language.h"
 #include "imgui/notifications_layer.h"
 #include "input/controller.h"
+#include "port/controls.h"
 
 namespace Libraries::Ime {
 
@@ -756,6 +757,7 @@ bool IsImeDirectInputEnabled(OrbisImeLanguage supported_languages, OrbisImeType 
                              OrbisImeDisableDevice disable_device, bool requires_direct_input) {
     return False(disable_device & OrbisImeDisableDevice::EXT_KEYBOARD) &&
            (EmulatorSettings.IsImeDirectInput() || requires_direct_input ||
+            Port::Controls::IsKeyboardInUse() ||
             !IsImeKeyboardLayoutImplemented(supported_languages, type));
 }
 
