@@ -49,6 +49,13 @@ struct Settings {
 
     bool show_fps = false;
 
+    /// Where the game's interface goes in a picture that isn't 16:9.
+    enum HudKind {
+        HudAtEdges, ///< At the edges and in the corners of the picture.
+        HudCentred, ///< Where it would be on a 16:9 screen in the middle.
+    };
+    int hud_position = HudAtEdges;
+
     std::string game_folder; ///< Where the player's copy of the demo is.
 
     struct Size {

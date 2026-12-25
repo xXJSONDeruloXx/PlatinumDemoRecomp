@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
-#include <limits>
 
 #include "port/interface_patch.h"
 
@@ -11,15 +10,13 @@
 // of the output. To make it fill other sizes, the layout becomes a part of a larger virtual screen
 // that has the shape of the output: 2580x1080 for one of 21:9, with the layout in the middle.
 //
-// These parts of the game are changed for it. All but the second read the size of the output from
-// the render context.
+// These parts of the game are changed for it. They read the size of the output from the render
+// context. hud_patch.cpp has the parts that depend on what is drawn.
 //
 // - Four functions work out the projection for an element. They get the size of the virtual screen
 //   and an offset that centres the layout.
-// - Two functions draw rectangles. Those that cover the layout are enlarged to cover the output.
 // - Thirteen places turn a point of the 3D scene into a position for an element. They get the size
-// of
-//   the layout, and the point is scaled so that it lands on the same spot in the virtual screen.
+//   of the layout, and the point is scaled so that it lands on the same spot in the virtual screen.
 //
 // What does not fit in place of the old code is put into the unused space behind the executable
 // segment.
@@ -96,43 +93,6 @@ constexpr std::array Markers{
 
 // An element without a point of its own goes to the middle of the screen.
 constexpr u32 MiddleLoad = 0x43c04e;
-
-// Fades, dimmed backgrounds and the like cover the whole layout, and have to cover the whole output
-// instead. These functions draw a rectangle whose sides are twice the scale in the matrix at rsi:
-// scale x, scale y, skew, skew, x, y. They start with the same three instructions.
-constexpr std::array<u32, 2> RectangleFunctions{0x5ee530, 0x5eec00};
-constexpr std::array<u8, 6> RectangleStart{0x55, 0x48, 0x89, 0xe5, 0x41, 0x57};
-
-// Calls the function with a matrix that is stretched in each direction in which the rectangle
-// covers the layout.
-constexpr std::array<u8, 114> CallWithCover{
-    0xc5, 0xf8, 0x10, 0x06,                               // vmovups xmm0, [rsi]
-    0xc5, 0xfa, 0x7e, 0x4e, 0x10,                         // vmovq xmm1, [rsi+10h]
-    0xc5, 0xf8, 0x58, 0xd0,                               // vaddps xmm2, xmm0, xmm0
-    0xc5, 0xe8, 0x58, 0xd1,                               // vaddps xmm2, xmm2, xmm1
-    0xc5, 0xf0, 0x5d, 0xda,                               // vminps xmm3, xmm1, xmm2
-    0xc5, 0xf0, 0x5f, 0xd2,                               // vmaxps xmm2, xmm1, xmm2
-    0xc5, 0xe0, 0xc2, 0x1d, 0x5e, 0x00, 0x00, 0x00, 0x02, // vcmpleps xmm3, xmm3, [first]
-    0xc5, 0xe8, 0xc2, 0x15, 0x65, 0x00, 0x00, 0x00, 0x0d, // vcmpgeps xmm2, xmm2, [last]
-    0xc5, 0xe8, 0x54, 0xd3,                               // vandps xmm2, xmm2, xmm3
-    0xc5, 0xf8, 0x50, 0xc2,                               // vmovmskps eax, xmm2
-    0xc1, 0xe0, 0x05,                                     // shl eax, 5
-    0x4c, 0x8d, 0x0d, 0x63, 0x00, 0x00, 0x00,             // lea r9, [stretch]
-    0x49, 0x01, 0xc1,                                     // add r9, rax
-    0xc4, 0xc1, 0x78, 0x59, 0x01,                         // vmulps xmm0, xmm0, [r9]
-    0xc4, 0xc1, 0x70, 0x59, 0x09,                         // vmulps xmm1, xmm1, [r9]
-    0xc4, 0xc1, 0x70, 0x58, 0x49, 0x10,                   // vaddps xmm1, xmm1, [r9+10h]
-    0x48, 0x83, 0xec, 0x28,                               // sub rsp, 28h
-    0xc5, 0xf8, 0x11, 0x04, 0x24,                         // vmovups [rsp], xmm0
-    0xc5, 0xf8, 0x11, 0x4c, 0x24, 0x10,                   // vmovups [rsp+10h], xmm1
-    0x48, 0x89, 0xe6,                                     // mov rsi, rsp
-    0xe8, 0x05, 0x00, 0x00, 0x00,                         // call function
-    0x48, 0x83, 0xc4, 0x28,                               // add rsp, 28h
-    0xc3,                                                 // ret
-    0x55,                                                 // function: push rbp
-    0x48, 0x89, 0xe5,                                     // mov rbp, rsp
-    0x41, 0x57,                                           // push r15
-}; // Followed by a jump to the rest of the function, and by the vectors first, last and stretch.
 
 std::array<u8, 12> LoadCode(Load load) {
     switch (load) {
@@ -239,14 +199,12 @@ bool IsKnownInterface(const Patcher& patcher) {
     const auto computes = [&](const Projection& site) {
         return patcher.HoldsValue(site.offsets, site.code);
     };
-    const auto starts = [&](u32 function) { return patcher.HoldsValue(function, RectangleStart); };
     return std::ranges::all_of(Projections, loads) && std::ranges::all_of(Projections, computes) &&
            std::ranges::all_of(Markers, loads) &&
            patcher.HoldsValue(SplitProjectionLoad, LoadCode(Load::EcxEdx)) &&
            patcher.HoldsValue(SplitOffsetY, SplitOffsetYCode) &&
            patcher.HoldsValue(SplitOffsetX, SplitOffsetXCode) &&
            patcher.HoldsValue(MiddleLoad, LoadCode(Load::EaxEcx)) &&
-           std::ranges::all_of(RectangleFunctions, starts) &&
            patcher.HoldsValue(CaveStart, std::array<u8, 2048>{});
 }
 
@@ -308,33 +266,6 @@ void ScaleInterface(const Patcher& patcher, Settings::Size output) {
     Assembler middle{patcher, MiddleLoad};
     middle.LoadSize(Load::EaxEcx, LayoutWidth, LayoutHeight);
     middle.Nops(2);
-
-    // How to stretch a rectangle around the middle of the layout.
-    struct Stretch {
-        Stretch(float x, float y)
-            : scale{x, y, 1.0f, 1.0f},
-              shift{(1.0f - x) * LayoutWidth / 2, (1.0f - y) * LayoutHeight / 2} {}
-        std::array<float, 4> scale;
-        std::array<float, 4> shift;
-    };
-    const float stretch_x = width / LayoutWidth;
-    const float stretch_y = height / LayoutHeight;
-    const float stretch_both = std::max(stretch_x, stretch_y); // Keeps the shape of a picture.
-    constexpr float tolerance = 12.0f; // Some covers miss the edges by a few pixels.
-    constexpr float never = std::numeric_limits<float>::infinity();
-    for (const u32 function : RectangleFunctions) {
-        cave.Align(16);
-        Assembler start{patcher, function};
-        start.Jump(cave.Address());
-        start.Nops(1);
-        cave.Value(CallWithCover);
-        cave.Jump(function + static_cast<u32>(RectangleStart.size()));
-        cave.Align(16);
-        cave.Value(std::array{tolerance, tolerance, 0.0f, 0.0f});
-        cave.Value(std::array{LayoutWidth - tolerance, LayoutHeight - tolerance, never, never});
-        cave.Value(std::array{Stretch{1.0f, 1.0f}, Stretch{stretch_x, 1.0f},
-                              Stretch{1.0f, stretch_y}, Stretch{stretch_both, stretch_both}});
-    }
 }
 
 } // namespace Port

@@ -600,6 +600,9 @@ private:
                    "The game keeps its speed at any frame rate.")) {
             settings.fps_limit = rates[rate];
         }
+        Choice("Interface position", settings.hud_position, {"Screen edges", "Centred 16:9"},
+               "For ultrawide and other pictures that aren't 16:9: puts the weapons, the crystals "
+               "and the rest into the corners, or keeps them closer together.");
         Toggle("Show frame rate", settings.show_fps, "In the top left corner. F10 does the same.");
     }
 

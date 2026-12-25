@@ -964,6 +964,8 @@ set(COMMON src/common/logging/classes.cpp
            src/port/guest_patcher.h
            src/port/guest_patches.cpp
            src/port/guest_patches.h
+           src/port/hud_patch.cpp
+           src/port/hud_patch.h
            src/port/interface_patch.cpp
            src/port/interface_patch.h
            src/port/library.h
