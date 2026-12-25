@@ -411,7 +411,7 @@ UploadTextureData UploadTexture(const void* data, vk::Format format, u32 width, 
         vk::MappedMemoryRange range[1]{
             {
                 .memory = info.upload_buffer_memory,
-                .size = size,
+                .size = VK_WHOLE_SIZE,
             },
         };
         CheckVkErr(v.device.flushMappedMemoryRanges(range));
