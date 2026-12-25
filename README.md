@@ -1,19 +1,126 @@
 # Platinum Demo Recomp
 
-A native Windows port of **Platinum Demo: Final Fantasy XV** (PlayStation 4, CUSA04568), the free 2016 demo that is no
-longer available to download.
+An unofficial Windows port of **Platinum Demo: Final Fantasy XV** (PlayStation 4, CUSA04568), the free 2016 demo that
+can no longer be downloaded. It plays from the first dream to the end of the fight with the Iron Giant.
+
+![The Citadel in ultrawide](docs/images/hero.jpg)
 
 > **No game files are included.** You need your own copy of the demo. This project is not affiliated with or endorsed
-> by Square Enix or Sony Interactive Entertainment.
+> by Square Enix, Sony Interactive Entertainment, NVIDIA or AMD.
 
-**Status: early development.** Nothing to download yet.
+## What it adds
+
+- **Any resolution and shape**, ultrawide included, with a render scale from 25 % to 200 %
+- **DLSS and FSR** in place of the game's own antialiasing, or that one if you prefer it
+- **Frame rates up to 360 FPS**, with the game at its normal speed
+- **Mouse and keyboard**: the mouse turns the camera directly instead of pretending to be a stick, all keys can be
+  changed, and names can be typed
+- **Controllers**: Xbox, PlayStation and others, plugged in at any time
+- **Prompts for what you play with**: the game shows your keys, Xbox buttons or PlayStation buttons, and changes them as
+  you switch
+- **Settings inside the game** with F1, or View and Menu on a controller. Most changes show at once.
+- Anisotropic filtering, borderless fullscreen, VSync
+
+![The fight with the Iron Giant](docs/images/boss.webp)
+
+![Stepping on a plate that turns dusk into night](docs/images/time.webp)
+
+| | |
+|:---:|:---:|
+| ![The settings](docs/images/menu.jpg) | ![The toy truck](docs/images/truck.webp) |
+| ![The city at night](docs/images/city-night.jpg) | ![The city at noon](docs/images/city-noon.jpg) |
+| ![Playing as a creature](docs/images/creature.jpg) | ![The Iron Giant](docs/images/iron-giant.jpg) |
+
+![Fireworks on the dining table](docs/images/fireworks.webp)
+
+![A cutscene in ultrawide](docs/images/cutscene.webp)
+
+## How to play
+
+1. Download the newest version from [Releases](https://github.com/xXJSONDeruloXx/PlatinumDemoRecomp/releases) and
+   extract it into a folder of its own.
+2. Have your own copy of the demo as a folder that holds `eboot.bin` and `sce_sys`. A `.pkg` has to be extracted and
+   decrypted first. This project can't do that.
+3. Start `PlatinumDemoRecomp.exe` and choose that folder. It is asked for only once.
+
+The first minutes stutter: the graphics driver has to prepare each effect the first time it appears.
+
+You need 64-bit Windows 10 or 11, a processor with AVX2, 16 GB of memory, and a graphics card with Vulkan 1.3 and an
+up-to-date driver. Large scenes, like the city, take a fast processor.
+
+**DLSS** needs a GeForce RTX card and one file from NVIDIA, whose license doesn't allow this project to include it. The
+settings offer to download it from NVIDIA. Until then FSR is used.
+
+### Controls
+
+| | Keyboard and mouse | Xbox | PlayStation |
+|---|---|---|---|
+| Move, steer | W A S D | Left stick | Left stick |
+| Look around | Mouse | Right stick | Right stick |
+| Jump, confirm | Space, Enter | A | Cross |
+| Attack, back | Left button, Backspace | B | Circle |
+| Dodge, defend | Right button | X | Square |
+| Warp | F | Y | Triangle |
+| Lock on | Middle button | Press right stick | R3 |
+| Sprint | Shift | Press left stick | L3 |
+| Choose a weapon | 1 2 3 4, arrows | D-pad | D-pad |
+| Armiger | Q and R together | LB and RB | L1 and R1 |
+| Accelerate, brake | W, S | RT, LT | R2, L2 |
+| Pause | Esc | Menu | Options |
+| Touchpad button | Tab | View | Touchpad |
+| Settings of the port | F1 | View and Menu | Share and Options |
 
 ## How it works
 
-The PlayStation 4 has an x86-64 processor, so the demo's own code runs directly on your CPU. The console's system
-libraries are reimplemented, and its GPU commands and shaders are translated to Vulkan. That runtime comes from
-[shadPS4](https://github.com/shadps4-emu/shadPS4), with changes for this game.
+The PlayStation 4 has an x86-64 processor, so the demo's own code runs directly on yours. It isn't interpreted or
+recompiled. What it calls on the console is provided anew: the system libraries, and a translator from the console's
+graphics commands and shaders to Vulkan.
 
-## License
+**That runtime is [shadPS4](https://github.com/shadps4-emu/shadPS4).** This project is a version of it that is made for
+one game, and wouldn't exist without the work of its authors. On top of it come:
 
-GPL-2.0-or-later, the license of shadPS4. See [LICENSE](LICENSE).
+- changes to the game's code while it loads: resolution, aspect ratio, interface, frame rate, camera, vehicles, and a
+  fix for a fault of the demo itself that could leave it on a black screen when a logo was skipped
+- DLSS and FSR, fed with the game's own motion, depth and camera jitter
+- fixes to the runtime for wrong pictures, flicker and crashes that this game showed
+- the settings menu, button prompts, mouse input and key bindings
+
+The changes are in [`runtime/src/port`](runtime/src/port) and in the history of `runtime`. Translating the shaders ahead
+of time and replacing more of the engine with native code are the next goals.
+
+## Known faults
+
+- Stutter when something appears for the first time.
+- The city runs far below the frame rate of the other places, because the processor holds it back.
+- The interface stays in the middle 16:9 part of an ultrawide picture.
+- With "Game's own" antialiasing, edges look rougher than with DLSS or FSR.
+- The store at the end of the demo is reported as closed. There is nothing left to order there.
+
+Found another one? [Open an issue](https://github.com/xXJSONDeruloXx/PlatinumDemoRecomp/issues) with your graphics card
+and the newest file from the `user/log` folder next to the program.
+
+## Build it
+
+You need Visual Studio 2022 with the C++ tools, LLVM, CMake, Git and Python. Then:
+
+```bat
+git clone --recursive https://github.com/xXJSONDeruloXx/PlatinumDemoRecomp
+cd PlatinumDemoRecomp
+python tools/fetch_upscalers.py
+build.bat
+```
+
+The third step downloads AMD's FSR library and NVIDIA's DLSS SDK, which has
+[a license of its own](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt). Skip it to build without them.
+
+`tools/harness` is how the port is tested: `playthrough.py` starts the game, plays it from beginning to end by itself and
+takes pictures on the way. `tools/re` has what was used to study the game's code and files.
+
+## Credits and licenses
+
+- [shadPS4](https://github.com/shadps4-emu/shadPS4) by its contributors, the runtime. GPL-2.0-or-later
+- [AMD FidelityFX Super Resolution](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), MIT
+- NVIDIA DLSS. © NVIDIA Corporation. Not included, see above
+- Final Fantasy XV and Platinum Demo are works and trademarks of Square Enix
+
+The port is licensed under GPL-2.0-or-later, like shadPS4. See [LICENSE](LICENSE).
