@@ -179,13 +179,18 @@ bool IsKnownVersion(const Patcher& patcher) {
 } // namespace
 
 Settings::Size MonitorSize() {
-    SDL_InitSubSystem(SDL_INIT_VIDEO); // Counted, so this is safe before and after the window.
-    const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
-    if (!mode) {
-        return {1920, 1080};
-    }
-    return {static_cast<int>(mode->w * mode->pixel_density),
-            static_cast<int>(mode->h * mode->pixel_density)};
+    // Asked once: SDL counts every start of its video system in 8 bits, and starting it again after
+    // 256 of them destroys the window.
+    static const Settings::Size size = []() -> Settings::Size {
+        SDL_InitSubSystem(SDL_INIT_VIDEO);
+        const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+        if (!mode) {
+            return {1920, 1080};
+        }
+        return {static_cast<int>(mode->w * mode->pixel_density),
+                static_cast<int>(mode->h * mode->pixel_density)};
+    }();
+    return size;
 }
 
 u64 ExtraGameMemory(const Settings& settings, Settings::Size monitor) {
