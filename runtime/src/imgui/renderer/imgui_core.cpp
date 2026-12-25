@@ -36,6 +36,9 @@ static std::vector<ImGui::Layer*> layers;
 static std::deque<std::pair<bool, ImGui::Layer*>> change_layers{};
 static std::mutex change_layers_mutex{};
 
+// Events come from the main thread, and the thread that presents takes them out of ImGui's queue.
+static std::mutex input_events_mutex{};
+
 static ImGuiID dock_id;
 static std::atomic<std::uint32_t> force_gamepad_input_capture_count{0};
 
@@ -182,10 +185,14 @@ void Shutdown(const vk::Device& device) {
 
 bool ProcessEvent(SDL_Event* event) {
     const auto* context = GetCurrentContext();
-    const auto first_event = context ? context->InputEventsNextEventId : 0;
-    Sdl::ProcessEvent(event);
-    if (context) {
-        Libraries::Ime::TrackImeKeyboardEvents(event, first_event, context->InputEventsNextEventId);
+    {
+        std::scoped_lock lock{input_events_mutex};
+        const auto first_event = context ? context->InputEventsNextEventId : 0;
+        Sdl::ProcessEvent(event);
+        if (context) {
+            Libraries::Ime::TrackImeKeyboardEvents(event, first_event,
+                                                   context->InputEventsNextEventId);
+        }
     }
     switch (event->type) {
     // Don't block release/up events
@@ -243,8 +250,11 @@ ImGuiID NewFrame(bool is_reusing_frame) {
         }
     }
 
-    Sdl::NewFrame(is_reusing_frame);
-    ImGui::NewFrame();
+    {
+        std::scoped_lock lock{input_events_mutex};
+        Sdl::NewFrame(is_reusing_frame);
+        ImGui::NewFrame();
+    }
     SetKeyOwner(ImGuiKey_GamepadFaceUp, ImHashStr("shadps4/pad"));
 
     ImGuiWindowFlags flags =
