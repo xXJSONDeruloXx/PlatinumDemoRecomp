@@ -121,6 +121,19 @@ def send_key(hwnd, name, down):
     user32.PostMessageW(hwnd, WM_KEYDOWN if down else WM_KEYUP, vk, lparam if down else lparam | 0xC0000000)
 
 
+def end_with_us(game):
+    """Puts the game in a job that Windows ends when this process is gone, however it went."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    job = ctypes.c_void_p(kernel32.CreateJobObjectW(None, None))
+    limits = (ctypes.c_uint32 * 36)()  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    limits[4] = 0x2000 | 0x1000  # KILL_ON_JOB_CLOSE, and what the game starts itself stays outside.
+    if not (kernel32.SetInformationJobObject(job, 9, limits, 144)
+            and kernel32.AssignProcessToJobObject(job, ctypes.c_void_p(int(game._handle)))):
+        print("the game may stay when this is stopped:", ctypes.get_last_error())
+    return job
+
+
 def parse_keys(text):
     events = []
     for entry in filter(None, (text or "").split(",")):
@@ -150,6 +163,7 @@ def main():
     with open(args.out / "stdout.log", "wb") as log:
         start = time.monotonic()
         game = subprocess.Popen(command, cwd=args.cwd, stdout=log, stderr=subprocess.STDOUT)
+        job = end_with_us(game)  # noqa: F841 (lives as long as this process)
         next_shot, previous = args.every, None
         try:
             while (now := time.monotonic() - start) < args.seconds and game.poll() is None and not leaving:

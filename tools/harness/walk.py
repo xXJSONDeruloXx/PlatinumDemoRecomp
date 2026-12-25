@@ -34,9 +34,9 @@ def turn_between(a, b):
 class Game:
     def __init__(self, run):
         self.run = run
-        rows = subprocess.run(["tasklist", "/fo", "csv", "/nh", "/fi", "imagename eq shadps4.exe"],
-                              capture_output=True, text=True).stdout
-        self.process = kernel.OpenProcess(0x0410, False, int(re.search(r'"shadps4.exe","(\d+)"', rows)[1]))
+        rows = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True).stdout
+        found = re.search(r'"(?:PlatinumDemoRecomp|shadps4).exe","([0-9]+)"', rows)
+        self.process = kernel.OpenProcess(0x0410, False, int(found[1]))
         log = (run / "stdout.log").read_bytes()
         self.vtable = int(re.search(rb"Loading module eboot.bin to 0x([0-9a-f]+)", log)[1], 16) + CAMERA_VTABLE
         self.camera = 0

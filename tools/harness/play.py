@@ -1,7 +1,7 @@
 """Run the port in a profile of its own, so that several set-ups can be tested side by side.
 
     python play.py RUN_DIR GAME_DIR [--set GPU.direct_memory_access_enabled=true] [--port fps_limit=120]
-                   [--seconds 100] [--every 5] [--keys "20:n"] [--exe build/shadps4.exe]
+                   [--seconds 100] [--every 5] [--keys "20:n"] [--exe build/PlatinumDemoRecomp.exe]
 
 RUN_DIR/user is the profile; --set edits its config.json and --port its port.ini. Shader caches and
 saves stay in it between runs. Everything else goes to drive.py, which writes captures and report.json.
@@ -31,7 +31,7 @@ def main():
     parser.add_argument("game", type=Path)
     parser.add_argument("--set", action="append", default=[])
     parser.add_argument("--port", action="append", default=[])
-    parser.add_argument("--exe", type=Path, default=HERE.parents[1] / "build/shadps4.exe")
+    parser.add_argument("--exe", type=Path, default=HERE.parents[1] / "build/PlatinumDemoRecomp.exe")
     parser.add_argument("--seconds", default="100")
     parser.add_argument("--every", default="5")
     parser.add_argument("--keys", default="")
