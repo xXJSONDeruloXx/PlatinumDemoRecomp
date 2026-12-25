@@ -32,6 +32,22 @@ constexpr u32 LoadRenderHeight = 0x3923e6;
 constexpr u32 LoadAnisotropy = 0x392439;
 constexpr u32 AspectConstant = 0x2cc8b7c;
 
+// The main loop measures the real time since the last frame in units of 1/300000 s. A step shorter
+// than one frame at the target rate of 30 FPS is stretched to it, which speeds the game up when
+// frames come faster, and a step may be rounded to whole ticks. Always taking these two jumps uses
+// the measured time as it is; the limit of three frames for a long step stays.
+//
+//   3d28e9  jge 3d28fe                    skips stretching the step
+//   3d291d  jle 3d2951                    skips rounding the step
+constexpr u32 SkipStretch = 0x3d28e9;
+constexpr u32 SkipRounding = 0x3d291d;
+
+// Each frame ends at 0x3a2b40, which waits until ceil(50 / target rate) vblanks have passed since
+// the frame began: two of them at 30 FPS. With 0 instead of 50 it waits for one.
+//
+//   3a2b74  cmp eax, 50
+constexpr u32 CompareVblanks = 0x3a2b74;
+
 class Patcher {
 public:
     Patcher(VAddr base, u64 size) : base{base}, size{size} {}
@@ -69,7 +85,11 @@ bool IsKnownVersion(const Patcher& patcher) {
     constexpr std::array<u8, 7> render_height{0x41, 0x8b, 0x8f, 0x08, 0x01, 0x00, 0x00};
     constexpr std::array<u8, 7> anisotropy{0x41, 0x8b, 0x8f, 0x0c, 0x01, 0x00, 0x00};
     constexpr std::array<u8, 4> aspect{0x39, 0x8e, 0xe3, 0x3f};
-    return patcher.Holds(OutputWidthA, output_size) &&
+    constexpr std::array<u8, 3> vblanks{0x83, 0xf8, 0x32};
+    constexpr std::array<u8, 2> stretch{0x7d, 0x13};
+    constexpr std::array<u8, 2> rounding{0x7e, 0x32};
+    return patcher.Holds(OutputWidthA, output_size) && patcher.Holds(CompareVblanks, vblanks) &&
+           patcher.Holds(SkipStretch, stretch) && patcher.Holds(SkipRounding, rounding) &&
            patcher.Holds(LoadRenderHeight, render_height) &&
            patcher.Holds(LoadAnisotropy, anisotropy) && patcher.Holds(AspectConstant, aspect);
 }
@@ -104,6 +124,12 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
     patcher.LoadEcx(LoadRenderHeight, static_cast<u32>(render_height));
     patcher.LoadEcx(LoadAnisotropy, static_cast<u32>(settings.anisotropy));
     patcher.Write(AspectConstant, output.Aspect());
+    if (settings.fps_limit > 30) {
+        constexpr u8 jump_always = 0xeb;
+        patcher.Write(CompareVblanks + 2, u8{0});
+        patcher.Write(SkipStretch, jump_always);
+        patcher.Write(SkipRounding, jump_always);
+    }
     LOG_INFO(Loader, "Output {}x{}, scene height {}, anisotropic filtering {}x", output.width,
              output.height, render_height, settings.anisotropy);
 }
