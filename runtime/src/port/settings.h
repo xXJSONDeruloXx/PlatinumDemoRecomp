@@ -41,6 +41,8 @@ struct Settings {
 
     bool show_fps = false;
 
+    std::string game_folder; ///< Where the player's copy of the demo is.
+
     struct Size {
         int width;
         int height;

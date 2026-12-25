@@ -88,6 +88,21 @@ static std::optional<std::filesystem::path> GetBundleParentDirectory() {
 static auto UserPaths = [] {
     // Try the portable user directory first.
     auto user_dir = std::filesystem::current_path() / PORTABLE_DIR;
+#ifdef _WIN32
+    if (!std::filesystem::exists(user_dir)) {
+        wchar_t program[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, program, MAX_PATH);
+        user_dir = std::filesystem::path(program).parent_path() / PORTABLE_DIR;
+    }
+    // RecompLauncher says where everything that the game writes goes.
+    wchar_t chosen[MAX_PATH]{};
+    const DWORD length = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", chosen, MAX_PATH);
+    if (length > 0 && length < MAX_PATH) {
+        user_dir = chosen;
+        std::error_code error;
+        std::filesystem::create_directories(user_dir, error);
+    }
+#endif
     if (!std::filesystem::exists(user_dir)) {
         // If it doesn't exist, use the standard path for the platform instead.
         // NOTE: On Windows we currently just create the portable directory instead.

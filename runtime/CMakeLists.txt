@@ -930,6 +930,8 @@ set(COMMON src/common/logging/classes.cpp
            src/common/key_manager.h
            src/port/camera_patch.cpp
            src/port/camera_patch.h
+           src/port/game_folder.cpp
+           src/port/game_folder.h
            src/port/guest_patcher.h
            src/port/guest_patches.cpp
            src/port/guest_patches.h
@@ -1565,6 +1567,11 @@ if (WIN32)
 
     # Set resources
     target_sources(shadps4 PRIVATE src/dist/shadps4.rc)
+    # A game has no console window. Its log goes to the user folder, and to a file or pipe it is given.
+    if (MSVC)
+        target_link_options(shadps4 PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+    endif()
+    set_target_properties(shadps4 PROPERTIES OUTPUT_NAME PlatinumDemoRecomp)
     if (MSVC)
         # The resources provide a manifest, so exclude what the linker provides
         target_link_options(shadps4 PRIVATE /MANIFEST:NO)

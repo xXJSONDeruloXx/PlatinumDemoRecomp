@@ -58,7 +58,7 @@ constexpr auto CUSTOM_MODULES_DIR = "custom_modules";
 constexpr auto LICENSES_DIR = "licenses";
 
 // Filenames
-constexpr auto LOG_FILE = "shad_log.txt";
+constexpr auto LOG_FILE = "game.log";
 
 /**
  * Validates a given path.

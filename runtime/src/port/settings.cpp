@@ -31,6 +31,7 @@ void VisitAll(Self& self, Visitor&& visit) {
     visit("mouse_sensitivity", self.mouse_sensitivity);
     visit("mouse_invert_y", self.mouse_invert_y);
     visit("show_fps", self.show_fps);
+    visit("game_folder", self.game_folder);
 }
 
 std::string_view Trim(std::string_view text) {
@@ -43,6 +44,10 @@ std::string_view Trim(std::string_view text) {
 
 void Parse(std::string_view text, bool& value) {
     value = text == "1" || text == "true";
+}
+
+void Parse(std::string_view text, std::string& value) {
+    value = text;
 }
 
 template <typename T>

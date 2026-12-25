@@ -25,6 +25,8 @@
 #include "core/user_settings.h"
 #include "emulator.h"
 #include "imgui/big_picture/big_picture.h"
+#include "port/game_folder.h"
+#include "port/settings.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -57,7 +59,7 @@ int main(int argc, char* argv[]) {
     setrlimit(RLIMIT_CORE, &rl);
 #endif
 
-    CLI::App app{"shadPS4 Emulator CLI"};
+    CLI::App app{Port::AppName};
 
     // ---- CLI state ----
     std::optional<std::string> gamePath;
@@ -118,17 +120,6 @@ int main(int argc, char* argv[]) {
     // ---- Capture args after `--` verbatim ----
     app.allow_extras();
 
-    // ---- No-args behavior ----
-    if (argc == 1) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "shadPS4",
-                                 "This is a CLI application. Please use the '-b' flag for Big "
-                                 "Picture mode, or QTLauncher for a standalone GUI:\n"
-                                 "https://github.com/shadps4-emu/shadps4-qtlauncher/releases",
-                                 nullptr);
-        std::cout << app.help();
-        return -1;
-    }
-
     try {
         bool double_dash_found = false;
         int double_dash_index;
@@ -156,7 +147,7 @@ int main(int argc, char* argv[]) {
         Core::Debugger::WaitForPid(*waitPid);
 
     // Initialize main log with default config
-    Common::Log::Setup("shadps4.log");
+    Common::Log::Setup("start.log");
 
     LOG_INFO(Debug, "Run: {}", fmt::join(std::span(argv, argc), " "));
 
@@ -194,8 +185,12 @@ int main(int argc, char* argv[]) {
             gamePath = gameArgs.front();
             gameArgs.erase(gameArgs.begin());
         } else {
-            LOG_ERROR(Debug, "Please provide a game path or ID.");
-            return 1;
+            Port::LoadSettings();
+            const auto found = Port::FindGame();
+            if (!found) {
+                return 0;
+            }
+            gamePath = Common::FS::PathToUTF8String(*found);
         }
     }
 
@@ -231,7 +226,15 @@ int main(int argc, char* argv[]) {
     }
 
     // ---- Resolve game path or ID ----
-    std::filesystem::path ebootPath(*gamePath);
+    std::filesystem::path ebootPath(reinterpret_cast<const char8_t*>(gamePath->c_str()));
+    if (std::filesystem::is_directory(ebootPath)) {
+        Port::LoadSettings();
+        const auto found = Port::UseGameFolder(ebootPath);
+        if (!found) {
+            return 1;
+        }
+        ebootPath = *found;
+    }
     const auto archive_component_exists = [](const std::filesystem::path& p) -> bool {
         std::filesystem::path accum;
         for (const auto& comp : p) {
@@ -262,6 +265,8 @@ int main(int argc, char* argv[]) {
         }
         if (!found) {
             LOG_ERROR(Debug, "Game ID or file path not found: {}", *gamePath);
+            const auto text = fmt::format("The demo was not found at this place: {}", *gamePath);
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, Port::AppName, text.c_str(), nullptr);
             return 1;
         }
     }
