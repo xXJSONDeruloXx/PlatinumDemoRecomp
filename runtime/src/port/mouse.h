@@ -19,6 +19,9 @@ public:
     /// any thread.
     static void Update();
 
+    /// True while the pointer is held, so that clicks belong to the game.
+    static bool IsHeld();
+
     struct Motion {
         float x; ///< Pixels to the right.
         float y; ///< Pixels down.

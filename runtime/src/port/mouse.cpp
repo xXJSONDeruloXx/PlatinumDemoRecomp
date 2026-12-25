@@ -92,6 +92,10 @@ void Mouse::Update() {
         nullptr, false);
 }
 
+bool Mouse::IsHeld() {
+    return SDL_GetWindowRelativeMouseMode(window);
+}
+
 Mouse::Motion Mouse::Take() {
     std::scoped_lock lock{mutex};
     const auto now = std::chrono::steady_clock::now();

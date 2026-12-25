@@ -29,6 +29,7 @@
 #include "input/input_handler.h"
 #include "input/input_mouse.h"
 #include "port/menu.h"
+#include "port/mouse.h"
 #include "port/settings.h"
 #include "sdl_window.h"
 #include "video_core/renderdoc.h"
@@ -226,7 +227,10 @@ void WindowSDL::WaitEvent() {
         return;
     }
 
-    if (ImGui::Core::ProcessEvent(&event)) {
+    // The overlay takes every key while a button that went down over it is held, so it doesn't get
+    // to see the clicks that are meant for the game.
+    const bool is_game_click = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && Port::Mouse::IsHeld();
+    if (!is_game_click && ImGui::Core::ProcessEvent(&event)) {
         return;
     }
 
