@@ -651,16 +651,24 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     int view_slice{-1};
     if (!image_id) {
         for (const auto& cache_id : image_ids) {
-            view_mip = -1;
-            view_slice = -1;
-
             const auto& merged_info = image_id ? slot_images[image_id].info : info;
-            auto [overlap_image_id, overlap_view_mip, overlap_view_slice] =
+            const auto [overlap_image_id, overlap_mip, overlap_slice] =
                 ResolveOverlap(merged_info, desc.type, cache_id, image_id);
             if (overlap_image_id) {
                 image_id = overlap_image_id;
-                view_mip = overlap_view_mip;
-                view_slice = overlap_view_slice;
+            }
+        }
+        // Locate the request in the image that was chosen in the end. The locations found on the
+        // way are of no use, since they are relative to images that may have been merged since.
+        if (image_id && info.guest_address > slot_images[image_id].info.guest_address) {
+            const auto& chosen_info = slot_images[image_id].info;
+            view_mip = info.MipOf(chosen_info);
+            if (view_mip >= 0) {
+                view_slice = info.SliceOf(chosen_info, view_mip);
+            }
+            if (view_slice < 0) {
+                view_mip = -1;
+                image_id = {};
             }
         }
     }
