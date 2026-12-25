@@ -30,6 +30,16 @@ def in_archives(game):
                     yield shader_hash(file, match.start()), name
 
 
+def has_call(code, start, end):
+    """Tells whether a function is called in between. Functions start at multiples of 16."""
+    for place in range(start, end):
+        if code[place] == 0xE8:
+            target = place + 5 + struct.unpack_from("<i", code, place + 1)[0]
+            if 0 <= target < len(code) and target % 16 == 0:
+                return True
+    return False
+
+
 def in_executable(game):
     """Finds calls with the address of a shader in rsi and that of its name in rcx."""
     image = Image(game / "eboot.bin")
@@ -45,7 +55,7 @@ def in_executable(game):
     for place, (kind, target) in sorted(found.items()):
         last[kind] = (place, target)
         other = last.get("name" if kind == "shader" else "shader")
-        if not other or place - other[0] > 80:
+        if not other or place - other[0] > 80 or has_call(code, other[0] + 7, place):
             continue
         shader, name = last["shader"][1], last["name"][1]
         text = image.text(name) if image.read(name, 1) else ""
