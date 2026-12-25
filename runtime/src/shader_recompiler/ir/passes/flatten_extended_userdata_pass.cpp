@@ -170,6 +170,9 @@ struct PassInfo {
     // Bumped during codegen to assign offsets to readconsts
     u16 dst_off_dw;
 
+    // Set during codegen when an offset depends on a value that has not been flattened yet
+    bool has_unresolved;
+
     PtrUserList* GetUsesAsPointer(IR::Inst* inst) {
         auto it = pointer_uses.find(inst);
         if (it != pointer_uses.end()) {
@@ -584,6 +587,46 @@ static inline void PopPtr(Xbyak::CodeGenerator& c) {
     c.pop(rdi);
 }
 
+// Loads the dword at the index held by r10d. Constant buffer reads past the end give zero, as on
+// hardware: materials keep out of range indices for the descriptors that they do not use.
+static bool EmitIndexedLoad(Xbyak::CodeGenerator& c, PassInfo& pass_info, const IR::Inst* use) {
+    const auto load = [&](Xbyak::Reg32 reg, const IR::Value& value) {
+        if (value.IsImmediate()) {
+            c.mov(reg, value.U32());
+            return true;
+        }
+        return ComputeOffset(c, reg, pass_info, value);
+    };
+
+    if (use->GetOpcode() != IR::Opcode::ReadConstBuffer) {
+        c.shl(r10d, 2);
+        c.mov(r10d, dword[rdi + r10]);
+        return true;
+    }
+
+    const IR::Inst* handle = use->Arg(0).Inst();
+    ABORT_ON_FAILURE(load(r8d, handle->Arg(2)));
+    ABORT_ON_FAILURE(load(r9d, handle->Arg(1)));
+    // Size in dwords: the number of records times the stride, or bytes when there is no stride
+    c.mov(r11d, 1);
+    c.shr(r9d, 16);
+    c.and_(r9d, 0x3FFF);
+    c.cmovz(r9d, r11d);
+    c.imul(r8, r9);
+    c.shr(r8, 2);
+
+    Xbyak::Label outside, done;
+    c.cmp(r10, r8);
+    c.jae(outside);
+    c.shl(r10, 2);
+    c.mov(r10d, dword[rdi + r10]);
+    c.jmp(done);
+    c.L(outside);
+    c.xor_(r10d, r10d);
+    c.L(done);
+    return true;
+}
+
 static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& pass_info,
                          Xbyak::CodeGenerator& c) {
     if (subtree->GetOpcode() == IR::Opcode::ReadConst && subtree->Flags<u16>() == 0 ||
@@ -592,8 +635,13 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
         return;
     }
 
+    // Code of a failed or empty visit is discarded by going back to this point
+    const size_t start = c.getSize();
+    const u16 first_dst_off_dw = pass_info.dst_off_dw;
+
     if (!PushPtr(c, pass_info, off_dw)) {
-        LOG_ERROR(Render_Recompiler, "Failed to compute offset for SRT walker");
+        c.setSize(start);
+        pass_info.has_unresolved = true;
         return;
     }
     PassInfo::PtrUserList* use_list = pass_info.GetUsesAsPointer(subtree);
@@ -605,16 +653,20 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
     // TODO src and dst are contiguous. Optimize with wider loads/stores
     // TODO if this subtree is dynamically indexed, don't compact it (keep it sparse)
     for (auto [src_off_dw, use] : *use_list) {
+        if (GetFlatbufOffset(use) != 0) {
+            // Already copied by an earlier walk
+            continue;
+        }
         if (src_off_dw.IsImmediate()) {
             c.mov(r10d, ptr[rdi + (src_off_dw.U32() << 2)]);
         } else {
-            if (!ComputeOffset(c, r10d, pass_info, src_off_dw)) {
-                LOG_ERROR(Render_Recompiler, "Failed to compute offset for SRT walker");
+            const size_t compute_start = c.getSize();
+            if (!ComputeOffset(c, r10d, pass_info, src_off_dw) ||
+                !EmitIndexedLoad(c, pass_info, use)) {
+                c.setSize(compute_start);
+                pass_info.has_unresolved = true;
                 continue;
             }
-            c.shl(r10d, 2);
-            c.mov(r10d, r10d);
-            c.mov(r10d, dword[rdi + r10]);
         }
         c.mov(ptr[rsi + (pass_info.dst_off_dw << 2)], r10d);
 
@@ -630,6 +682,10 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
     }
 
     PopPtr(c);
+
+    if (pass_info.dst_off_dw == first_dst_off_dw) {
+        c.setSize(start);
+    }
 }
 
 static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
@@ -652,8 +708,20 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     pass_info.dst_off_dw = NUM_USER_DATA_REGS;
     ASSERT(pass_info.dst_off_dw == info.srt_info.flattened_bufsize_dw);
 
-    for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
-        VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c);
+    // An offset can depend on data that is reached through a root further on, such as a material
+    // constant that indexes a table of descriptors. Walk again for as long as that resolves more.
+    u16 previous_dst_off_dw;
+    do {
+        previous_dst_off_dw = pass_info.dst_off_dw;
+        pass_info.has_unresolved = false;
+        for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
+            VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c);
+        }
+    } while (pass_info.has_unresolved && pass_info.dst_off_dw != previous_dst_off_dw);
+
+    if (pass_info.has_unresolved) {
+        LOG_ERROR(Render_Recompiler, "Shader {:#x} reads descriptors that only the GPU can locate",
+                  info.pgm_hash);
     }
 
     c.ret();

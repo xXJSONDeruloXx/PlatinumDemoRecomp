@@ -35,6 +35,7 @@ def main():
     parser.add_argument("--seconds", default="100")
     parser.add_argument("--every", default="5")
     parser.add_argument("--keys", default="")
+    parser.add_argument("--live", action="store_true")
     args = parser.parse_args()
 
     run = args.run.resolve()
@@ -56,7 +57,7 @@ def main():
     exe = run / args.exe.name  # A copy, so that the port can be rebuilt while it runs.
     shutil.copy2(args.exe, exe)
     code = subprocess.call([sys.executable, str(HERE / "drive.py"), "--out", str(run), "--cwd", str(run),
-                            "--seconds", args.seconds, "--every", args.every, "--keys", args.keys, "--",
+                            "--seconds", args.seconds, "--every", args.every, "--keys", args.keys, *["--live"] * args.live, "--",
                             str(exe), "-g", str(args.game.resolve() / "eboot.bin")],
                            stdout=subprocess.DEVNULL)
 

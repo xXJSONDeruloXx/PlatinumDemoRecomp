@@ -3,6 +3,8 @@
     python drive.py --out DIR [--seconds 50] [--every 5] [--keys "12:enter,15:w*3"] -- game.exe args...
 
 --keys holds comma separated `second:key` or `second:key*hold_seconds` entries.
+With --live the game also obeys lines appended to DIR/commands while it runs (see send.py):
+`KEY[*HOLD]`, `shot NAME` and `quit`.
 Input and captures address the game's own window, so it needs neither focus nor the foreground.
 Only the process started here is ever stopped. The result is printed and saved as DIR/report.json.
 """
@@ -123,19 +125,36 @@ def main():
     parser.add_argument("--every", type=float, default=5)
     parser.add_argument("--keys")
     parser.add_argument("--cwd")
+    parser.add_argument("--live", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     args.out.mkdir(parents=True, exist_ok=True)
 
     events, shots, titles = parse_keys(args.keys), [], []
+    commands = args.out / "commands"
+    commands.write_text("", "utf-8")
+    obeyed, leaving = 0, False
     with open(args.out / "stdout.log", "wb") as log:
         start = time.monotonic()
         game = subprocess.Popen(command, cwd=args.cwd, stdout=log, stderr=subprocess.STDOUT)
         next_shot, previous = args.every, None
         try:
-            while (now := time.monotonic() - start) < args.seconds and game.poll() is None:
+            while (now := time.monotonic() - start) < args.seconds and game.poll() is None and not leaving:
                 hwnd = find_window(game.pid)
+                lines = commands.read_text("utf-8").split(chr(10))[:-1] if args.live else []
+                for line in lines[obeyed:]:
+                    if line == "quit":
+                        leaving = True
+                    elif line.startswith("shot "):
+                        image = capture(hwnd) if hwnd else None
+                        if image:
+                            unfinished = args.out / "unfinished"
+                            image.save(unfinished, "PNG")
+                            unfinished.replace(args.out / (line[5:] + ".png"))
+                    else:
+                        events = sorted(events + parse_keys(f"{now}:{line}"), key=lambda e: e[0])
+                obeyed = len(lines)
                 while events and events[0][0] <= now:
                     _, key, down = events.pop(0)
                     if hwnd:
