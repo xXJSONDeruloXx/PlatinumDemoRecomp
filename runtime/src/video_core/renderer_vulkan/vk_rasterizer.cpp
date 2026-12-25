@@ -7,6 +7,7 @@
 #include "core/kernel/kernel.h"
 #include "shader_recompiler/resource.h"
 #include "shader_recompiler/runtime_info.h"
+#include "port/settings.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
@@ -468,10 +469,22 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
 
 bool Rasterizer::ApplyUpscaler(const GraphicsPipeline* pipeline) {
     const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    if (fragment && upscaled_scene) {
+        // The scene goes into the picture here. Take the upscaled one.
+        const auto& images = stage_image_writes.front();
+        for (u32 i = 0; i < images.num_set_writes; ++i) {
+            const auto id = image_bindings[images.first_image_binding + i].image_id;
+            if (id && id == upscaled_from) {
+                const auto* info = set_writes[images.first_set_write + i].pImageInfo;
+                image_infos[info - image_infos.data()].imageView = upscaled_scene;
+            }
+        }
+    }
     if (!fragment || (fragment->pgm_hash != Port::Upscaler::TemporalPass &&
                       fragment->pgm_hash != Port::Upscaler::FinalPass)) {
         return false;
     }
+    upscaled_scene = nullptr;
     if (!upscaler.IsEnabled()) {
         return false;
     }
@@ -510,6 +523,9 @@ bool Rasterizer::ApplyUpscaler(const GraphicsPipeline* pipeline) {
     }
 
     const auto& scene = image(0);
+    const auto start_output = Port::GetStartSettings().output;
+    const vk::Extent2D output{static_cast<u32>(start_output.width),
+                              static_cast<u32>(start_output.height)};
     runtime.FlushBarriers();
     const auto upscaled = upscaler.Upscale(
         {
@@ -518,10 +534,18 @@ bool Rasterizer::ApplyUpscaler(const GraphicsPipeline* pipeline) {
             .format = scene.backing->image.image_ci.format,
             .size = size(scene),
         },
-        size(texture_cache.GetImage(cb_descs[0].image_id)));
-    if (upscaled) {
+        output);
+    if (!upscaled) {
+        return false;
+    }
+    if (size(scene) == output) {
         const auto* info = set_writes[images.first_set_write].pImageInfo;
         image_infos[info - image_infos.data()].imageView = upscaled;
+    } else {
+        // This pass still draws at the size of the scene. Whatever reads its result gets the
+        // upscaled scene instead.
+        upscaled_scene = upscaled;
+        upscaled_from = cb_descs[0].image_id;
     }
     return false;
 }

@@ -25,6 +25,21 @@ void Message(uint32_t type, const wchar_t* message) {
     LOG_WARNING(Render_Vulkan, "FSR: {}", text);
 }
 
+/// FSR asks for functions by the names they had as extensions, which drivers only know while those
+/// extensions are enabled. The functions themselves are part of Vulkan 1.1 and later.
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, const char* name) {
+    const auto get = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+    if (const auto function = get(device, name)) {
+        return function;
+    }
+    std::string core{name};
+    if (core.ends_with("KHR")) {
+        core.resize(core.size() - 3);
+        return get(device, core.c_str());
+    }
+    return nullptr;
+}
+
 FfxApiResource Resource(const UpscalerImage& image, uint32_t state) {
     const bool is_output = state == FFX_API_RESOURCE_STATE_UNORDERED_ACCESS;
     FfxApiResource resource{};
@@ -64,7 +79,7 @@ public:
         backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
         backend.vkDevice = instance.GetDevice();
         backend.vkPhysicalDevice = instance.GetPhysicalDevice();
-        backend.vkDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+        backend.vkDeviceProcAddr = GetDeviceProcAddr;
         ffxCreateContextDescUpscale upscale{};
         upscale.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
         upscale.header.pNext = &backend.header;
