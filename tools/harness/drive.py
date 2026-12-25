@@ -4,7 +4,7 @@
 
 --keys holds comma separated `second:key` or `second:key*hold_seconds` entries.
 With --live the game also obeys lines appended to DIR/commands while it runs (see send.py):
-`KEY[*HOLD]`, `shot NAME` and `quit`.
+`KEY[*HOLD][,KEY[*HOLD]...]`, `shot NAME` and `quit`.
 Input and captures address the game's own window, so it needs neither focus nor the foreground.
 Only the process started here is ever stopped. The result is printed and saved as DIR/report.json.
 """
@@ -221,7 +221,12 @@ def main():
                             image.save(unfinished, "PNG")
                             unfinished.replace(args.out / (line[5:] + ".png"))
                     else:
-                        events = sorted(events + parse_keys(f"{now}:{line}"), key=lambda e: e[0])
+                        try:  # Keys with commas between them go down together.
+                            pressed = parse_keys(",".join(f"{now}:{key}" for key in line.split(",")))
+                        except ValueError:
+                            print("not understood:", line, file=sys.stderr)
+                            continue
+                        events = sorted(events + pressed, key=lambda e: e[0])
                 obeyed = len(lines)
                 while events and events[0][0] <= now:
                     _, key, down = events.pop(0)
