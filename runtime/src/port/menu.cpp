@@ -216,6 +216,7 @@ private:
         ImGui::PopFont();
         ImGui::PopClipRect();
         rows_height = cursor + scroll - rows.Min.y;
+        WrapAround();
         DrawFooter(corner, size);
 
         // The first press only leaves the way it was opened, so wait for a new one.
@@ -312,6 +313,22 @@ private:
         }
     }
 
+    /// From the first row up to the last one, and from the last one down to the first.
+    void WrapAround() {
+        const auto pressed = [](std::initializer_list<ImGuiKey> keys) {
+            return std::ranges::any_of(
+                keys, [](ImGuiKey key) { return ImGui::IsKeyPressed(key, false); });
+        };
+        if (last_focused == first_id &&
+            pressed({ImGuiKey_UpArrow, ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp})) {
+            ImGui::SetFocusID(last_id, ImGui::GetCurrentWindow());
+        } else if (last_focused == last_id &&
+                   pressed({ImGuiKey_DownArrow, ImGuiKey_GamepadDpadDown,
+                            ImGuiKey_GamepadLStickDown})) {
+            ImGui::SetFocusID(first_id, ImGui::GetCurrentWindow());
+        }
+    }
+
     struct Row {
         int change = 0; ///< -1 or 1 when the player asks for the previous or next value.
         bool pressed = false;
@@ -330,9 +347,13 @@ private:
         if (focus_first && first_row) {
             ImGui::FocusItem();
         }
+        if (first_row) {
+            first_id = id;
+        }
+        last_id = id;
         first_row = false;
         const auto& io = ImGui::GetIO();
-        const bool hovered = ImGui::IsItemHovered();
+        const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
         if (hovered && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
             ImGui::SetFocusID(id, ImGui::GetCurrentWindow());
         }
@@ -612,6 +633,8 @@ private:
     float rows_height{};
     ImRect focused_row{}; ///< Set when another row was chosen without the mouse.
     ImGuiID last_focused{};
+    ImGuiID first_id{};
+    ImGuiID last_id{};
     ImDrawList* list{};
     std::string description;
 };
