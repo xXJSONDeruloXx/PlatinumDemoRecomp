@@ -17,8 +17,8 @@ CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "shadps4.manifest"
 
 // VERSION
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION    EMULATOR_VERSION_MAJOR, EMULATOR_VERSION_MINOR, EMULATOR_VERSION_PATCH, 0
- PRODUCTVERSION EMULATOR_VERSION_MAJOR, EMULATOR_VERSION_MINOR, EMULATOR_VERSION_PATCH, 0
+ FILEVERSION    PORT_VERSION_MAJOR, PORT_VERSION_MINOR, PORT_VERSION_PATCH, 0
+ PRODUCTVERSION PORT_VERSION_MAJOR, PORT_VERSION_MINOR, PORT_VERSION_PATCH, 0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -31,12 +31,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "\0"
             VALUE "FileDescription", "Platinum Demo Recomp\0"
-            VALUE "FileVersion", xstr(EMULATOR_VERSION_MAJOR) "." xstr(EMULATOR_VERSION_MINOR) "." xstr(EMULATOR_VERSION_PATCH) ".0\0"
+            VALUE "FileVersion", xstr(PORT_VERSION_MAJOR) "." xstr(PORT_VERSION_MINOR) "." xstr(PORT_VERSION_PATCH) ".0\0"
             VALUE "InternalName", "PlatinumDemoRecomp\0"
             VALUE "LegalCopyright", "Based on shadPS4, copyright 2026 shadPS4 Team\0"
             VALUE "OriginalFilename", "PlatinumDemoRecomp.exe\0"
             VALUE "ProductName", "Platinum Demo Recomp\0"
-            VALUE "ProductVersion", xstr(EMULATOR_VERSION_MAJOR) "." xstr(EMULATOR_VERSION_MINOR) "." xstr(EMULATOR_VERSION_PATCH) ".0\0"
+            VALUE "ProductVersion", xstr(PORT_VERSION_MAJOR) "." xstr(PORT_VERSION_MINOR) "." xstr(PORT_VERSION_PATCH) ".0\0"
         END
     END
     BLOCK "VarFileInfo"
