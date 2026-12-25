@@ -4,7 +4,8 @@
 
 Steps run in order: a key or mouse button (`n`, `lmb`), a part of a controller (`pad.xbox` plugs one in,
 then `pad.a` or `pad.lx+*2`), a held key (`w*3`), a motion of the mouse in
-pixels, all at once or spread over some seconds (`mouse=300,0`, `mouse=300,0*2`), a pause in seconds (`+2.5`), a capture
+pixels, all at once or spread over some seconds (`mouse=300,0`, `mouse=300,0*2`), a pause in seconds (`+2.5`), typed text
+(`text=Noctis`), the place of the pointer (`point=640,360`), a capture
 (`shot` or `shot=NAME`) or `quit`. A held key does not block, so `w*3 +1 e` presses e while walking.
 All captures of one call are put together in RUN_DIR/last.png.
 """
@@ -30,6 +31,9 @@ def main():
                     commands.write(f"mouse {x} {y}" + chr(10))
                 time.sleep(float(duration or 0) / parts)
             continue
+        if step.startswith(("text=", "point=")):
+            kind, _, value = step.partition("=")
+            step = f"{kind} {value if kind == 'text' else value.replace(',', ' ')}"
         if step.startswith("shot"):
             name = step.partition("=")[2] or f"live{number}"
             file = run / f"{name}.png"

@@ -45,7 +45,7 @@ user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, w
 PW_CLIENTONLY_FULLCONTENT = 3
 WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
 # Messages of the port, see runtime/src/port/test_input.cpp.
-WM_MOTION, WM_BUTTON, WM_PAD = 0x8000 + 77, 0x8000 + 78, 0x8000 + 79
+WM_MOTION, WM_BUTTON, WM_PAD, WM_TEXT, WM_POINTER = (0x8000 + number for number in range(77, 82))
 PADS = {"xbox": 0x045E0B12, "ps5": 0x054C0CE6, "ps4": 0x054C09CC, "none": 0}
 PAD_BUTTONS = {name: 0x100 + i for i, name in enumerate(
     ("a", "b", "x", "y", "view", "guide", "menu", "ls", "rs", "lb", "rb", "up", "down", "left", "right"))}
@@ -112,6 +112,18 @@ def capture(hwnd):
 
 def send_motion(hwnd, x, y):
     user32.PostMessageW(hwnd, WM_MOTION, x & 0xFFFFFFFF, y)
+
+
+def send_text(hwnd, text):
+    """Types: every character comes as a key and as text, as from a keyboard."""
+    for character in text:
+        is_key = character.isascii() and (character.isalnum() or character == " ")
+        if is_key:
+            send_key(hwnd, character, True)
+        user32.PostMessageW(hwnd, WM_TEXT, ord(character), 0)
+        if is_key:
+            send_key(hwnd, character, False)
+        time.sleep(0.05)
 
 
 def send_pad(hwnd, name, down):
@@ -196,6 +208,12 @@ def main():
                     elif line.startswith("mouse "):
                         if hwnd:
                             send_motion(hwnd, *map(int, line.split()[1:]))
+                    elif line.startswith("text "):
+                        if hwnd:
+                            send_text(hwnd, line[5:])
+                    elif line.startswith("point "):
+                        if hwnd:
+                            user32.PostMessageW(hwnd, WM_POINTER, *map(int, line.split()[1:]))
                     elif line.startswith("shot "):
                         image = capture(hwnd) if hwnd else None
                         if image:

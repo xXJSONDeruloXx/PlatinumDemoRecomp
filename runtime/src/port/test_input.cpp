@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
+
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_system.h>
@@ -21,6 +23,8 @@ namespace {
 constexpr UINT TestMotion = WM_APP + 77; ///< Pixels to the right and down.
 constexpr UINT TestButton = WM_APP + 78; ///< SDL mouse button, and whether it is down.
 constexpr UINT TestPad = WM_APP + 79;    ///< One of the following and a value.
+constexpr UINT TestText = WM_APP + 80;    ///< A character that was typed.
+constexpr UINT TestPointer = WM_APP + 81; ///< Where the pointer is in the window.
 constexpr WPARAM PadButton = 0x100;      ///< Plus the SDL button.
 constexpr WPARAM PadAxis = 0x200;        ///< Plus the SDL axis.
 constexpr WPARAM PadConnect = 0x300;     ///< The value has the vendor and the product, 0 unplugs.
@@ -28,6 +32,7 @@ constexpr WPARAM PadConnect = 0x300;     ///< The value has the vendor and the p
 SDL_Window* window{};
 SDL_JoystickID pad_id{};
 SDL_Joystick* pad{};
+SDL_FPoint pointer{};
 
 void ConnectPad(Uint32 kind) {
     if (pad) {
@@ -60,6 +65,19 @@ void OnPad(WPARAM what, LPARAM value) {
     }
 }
 
+void OnText(char32_t character) {
+    // The event only points to its text, so that has to stay for a while.
+    static std::array<std::array<char, 5>, 64> texts;
+    static size_t next = 0;
+    char* const text = texts[next++ % texts.size()].data();
+    *SDL_UCS4ToUTF8(character, text) = 0;
+    SDL_Event event{};
+    event.type = SDL_EVENT_TEXT_INPUT;
+    event.text.windowID = SDL_GetWindowID(window);
+    event.text.text = text;
+    SDL_PushEvent(&event);
+}
+
 bool SDLCALL OnMessage(void*, MSG* message) {
     switch (message->message) {
     case TestMotion:
@@ -75,6 +93,20 @@ bool SDLCALL OnMessage(void*, MSG* message) {
         event.button.button = static_cast<Uint8>(message->wParam);
         event.button.down = message->lParam != 0;
         event.button.clicks = 1;
+        event.button.x = pointer.x;
+        event.button.y = pointer.y;
+        SDL_PushEvent(&event);
+        return false;
+    }
+    case TestText:
+        OnText(static_cast<char32_t>(message->wParam));
+        return false;
+    case TestPointer: {
+        SDL_Event event{};
+        event.type = SDL_EVENT_MOUSE_MOTION;
+        event.motion.windowID = SDL_GetWindowID(window);
+        event.motion.x = pointer.x = static_cast<float>(message->wParam);
+        event.motion.y = pointer.y = static_cast<float>(message->lParam);
         SDL_PushEvent(&event);
         return false;
     }
