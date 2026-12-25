@@ -1348,6 +1348,13 @@ void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, b
             return;
         }
     }
+    if (!dst_gds && !src_gds && !buffer_cache.IsRegionGpuModified(src, num_bytes) &&
+        !texture_cache.FindImageFromRange(src, num_bytes)) {
+        // The data is known here, so keep host memory current as well. Descriptors are read from
+        // it, and games upload descriptor tables this way into memory that the GPU also writes.
+        memory->TryWriteBacking(std::bit_cast<void*>(dst), std::bit_cast<const void*>(src),
+                                num_bytes);
+    }
     texture_cache.InvalidateMemoryFromGPU(dst, num_bytes);
     const auto* gds_buffer = buffer_cache.GetGdsBuffer();
     const auto [src_buffer, src_offset] = [&] -> std::pair<const VideoCore::Buffer*, u64> {
