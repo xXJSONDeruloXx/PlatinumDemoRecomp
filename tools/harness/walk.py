@@ -11,6 +11,7 @@ where it ended, or where it got stuck. It needs mouse sensitivity 1.
 import ctypes
 import json
 import math
+import random
 import re
 import struct
 import subprocess
@@ -92,6 +93,7 @@ class Game:
     def climb(self, x, z, height):
         """Walk or jump to a place close by, and see that the player stands on it."""
         begun = moved = jumped = time.monotonic()
+        reach = random.uniform(2.0, 3.0)  # Where to jump from. Another try may do better.
         last = (0, 0)
         while time.monotonic() - begun < 12:
             _, _, px, py, pz = self.state()
@@ -106,7 +108,7 @@ class Game:
             if self.face(math.atan2(px - x, pz - z)) < 0.3 and distance > 0.3:
                 self.command("hold w 0.15")
                 blocked = now - moved > 0.4
-                if now - jumped > 1.3 and (blocked or height - py > 0.5 and distance < 2.2):
+                if now - jumped > 1.3 and (blocked or height - py > 0.5 and distance < reach):
                     self.command("space")
                     jumped = now
             time.sleep(0.05)

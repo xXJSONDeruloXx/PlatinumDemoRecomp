@@ -31,9 +31,12 @@ SECOND_EQUIPMENT = """enter +14 enter +2 tab +1.5 left +0.4 enter +0.8 down +0.4
 +0.8"""
 TO_CHAIR = "920,65 960,58 972,47"
 TO_TABLE = """984,37 979,29 990,22 1000,22 1006,28 1008,42 1006,52 1003,58 996,66 990.6,68.1^-27.2
-989.6,64.1^-25.8 989.2,62.1^-24.9 988.6,59.4^-23.2 987.9,57.6^-21.9 985.4,56.7^-21 984.3,56.6^-21 981.7,54^-18.9
-981.2,51.4^-18.6 980.7,46.8^-18.3 980.7,44.5^-17.4 983.7,44.9^-17.4 987.9,44.8^-17 991,45.3^-16.4 994.1,45.8^-15.7
+989.6,64.1^-25.8 989.2,62.1^-24.9 988.6,59.4^-23.2 987.9,57.6^-21.9 985.4,56.7^-21 984.3,56.6^-21
+face=41 space w*0.9 +0.4 982.3,54.7^-19.4 981.2,51.4^-18.6 980.7,46.8^-18.3 980.7,44.5^-17.4 983.7,44.9^-17.4 987.9,44.8^-17 991,45.3^-16.4 994.1,45.8^-15.7
 998.2,46.8^-15.2 1000,47.1^-14.4 1001.2,47.5^-13.5 1002.5,47.7^-12.6 1005.2,47.4^-12 1008.3,41.9^-11.9"""
+OUT_OF_GAP = " ".join(f"face={angle} space +0.2 w*1.2 +0.5" for angle in (120, 150, 180))
+ON_BOOKS = "985.4,56.7^-21"  # The step of TO_TABLE that the gap lies behind.
+AROUND_GAP = "980,60 983,58.3"
 TO_CITY = "1030,24 1044,28 1050,34 1053,33.5 1062,33.5"
 TO_SQUARE = """3437,-686 3436,-700 3434.5,-707 3439,-709 3441.4,-701.4 3446.8,-693.7 3448,-686 3454,-686.4 3458.2,-689.6
 3462.2,-692.7 3469.3,-693.2 3472,-698 3467,-708.4"""
@@ -130,12 +133,17 @@ class Playthrough:
     def table(self):
         if self.place()[0] < 980:
             self.go(TO_CHAIR)
-        for _ in range(5):  # A missed jump ends on the floor, or on something from where the way down is free.
+        way = TO_TABLE
+        for _ in range(8):  # A missed jump ends on the floor, or in a gap between the books and boxes.
             self.let_go()
-            self.go(TO_TABLE)
+            self.go(way)
             x, z = self.place()
             if abs(x - 1008) < 3 and abs(z - 42) < 3:
                 return True
+            self.steps(OUT_OF_GAP)
+            height = re.search(r"height (-?[0-9.]+)", self.steps("where"))
+            is_on_books = height and -22 < float(height[1]) < -20 and x < 990
+            way = f"{AROUND_GAP} {TO_TABLE[TO_TABLE.index(ON_BOOKS):]}" if is_on_books else TO_TABLE
         return False
 
     def city(self):
