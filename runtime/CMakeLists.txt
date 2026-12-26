@@ -988,6 +988,8 @@ set(COMMON src/common/logging/classes.cpp
            src/port/library.h
            src/port/menu.cpp
            src/port/menu.h
+           src/port/motion_sound_patch.cpp
+           src/port/motion_sound_patch.h
            src/port/mouse.cpp
            src/port/mouse.h
            src/port/preparation.cpp

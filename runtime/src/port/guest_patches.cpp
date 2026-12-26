@@ -18,6 +18,7 @@
 #include "port/hud_patch.h"
 #include "port/interface_patch.h"
 #include "port/menu_flow_patch.h"
+#include "port/motion_sound_patch.h"
 #include "port/pedal_patch.h"
 #include "port/signal_patch.h"
 
@@ -211,7 +212,7 @@ bool IsKnownVersion(const Patcher& patcher) {
         !patcher.HoldsValue(FindMode, FindModeOriginal) || !IsKnownInterface(patcher) ||
         !IsKnownHud(patcher) ||
         !IsKnownCamera(patcher) || !IsKnownPedals(patcher) || !IsKnownMenuFlow(patcher) ||
-        !IsKnownSignals(patcher) ||
+        !IsKnownSignals(patcher) || !IsKnownMotionSound(patcher) ||
         !patcher.HoldsValue(LoadPoolSize + 1, OriginalPoolSize) ||
         !std::ranges::all_of(PoolBlockMasks, is_original) ||
         !std::ranges::all_of(PoolBlockShifts, is_original) ||
@@ -291,6 +292,7 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
     AttachKeysToPedals(patcher);
     KeepMenusGoing(patcher);
     KeepSignalNumbers(patcher);
+    KeepMotionSounds(patcher);
     patcher.LoadEcx(LoadSmallestHeight, static_cast<u32>(scene.height));
     patcher.LoadEcx(LoadAnisotropy, 16); // The setting is applied to the samplers.
     patcher.Write(AspectConstant, output.Aspect());
