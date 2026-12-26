@@ -110,8 +110,11 @@ with native code is the next goal.
 
 ## Known faults
 
-- The city runs far below the frame rate of the other places, because the processor holds it back.
+- The city runs at 30 to 60 FPS and the fight at the Citadel at about 40 on a Ryzen 7 7800X3D, because the processor
+  holds them back. Other places are much faster.
 - With "Game's own" antialiasing, edges look rougher than with DLSS or FSR.
+- Rays don't know the colors of ferns and grass, or of what hasn't been on the screen yet. Reflections of those look as
+  without ray tracing.
 - The store at the end of the demo is reported as closed. There is nothing left to order there.
 
 Found another one? [Open an issue](https://github.com/xXJSONDeruloXx/PlatinumDemoRecomp/issues) with your graphics card
