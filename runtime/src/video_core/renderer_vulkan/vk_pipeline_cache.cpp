@@ -403,8 +403,6 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .fast_shader_math = EmulatorSettings.IsFastShaderMath(),
         .support_bda = instance_.IsBufferDeviceAddressSupported(),
     };
-    WarmUp();
-
     auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique({});
     ASSERT_MSG(cache_result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
                vk::to_string(cache_result));
@@ -418,6 +416,14 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     if (!RefreshGraphicsKey()) {
         return nullptr;
     }
+    const auto [pipeline, is_new] = FindOrMakeGraphicsPipeline();
+    if (is_new) {
+        RecordPipeline(false);
+    }
+    return pipeline;
+}
+
+std::pair<const GraphicsPipeline*, bool> PipelineCache::FindOrMakeGraphicsPipeline() {
     const auto [it, is_new] = graphics_pipelines.try_emplace(graphics_key);
     if (is_new) {
         const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(graphics_key);
@@ -440,13 +446,21 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             }
         }
     }
-    return it->second.get();
+    return {it->second.get(), is_new};
 }
 
 const ComputePipeline* PipelineCache::GetComputePipeline() {
     if (!RefreshComputeKey()) {
         return nullptr;
     }
+    const auto [pipeline, is_new] = FindOrMakeComputePipeline();
+    if (is_new) {
+        RecordPipeline(true);
+    }
+    return pipeline;
+}
+
+std::pair<const ComputePipeline*, bool> PipelineCache::FindOrMakeComputePipeline() {
     const auto [it, is_new] = compute_pipelines.try_emplace(compute_key);
     if (is_new) {
         const auto pipeline_hash = std::hash<ComputePipelineKey>{}(compute_key);
@@ -464,7 +478,7 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
             module_related_pipelines[m].emplace_back(compute_key);
         }
     }
-    return it->second.get();
+    return {it->second.get(), is_new};
 }
 
 bool PipelineCache::RefreshGraphicsKey() {
@@ -672,6 +686,11 @@ bool PipelineCache::RefreshGraphicsStages() {
         return false;
     }
 
+    SetVertexFormats();
+    return true;
+}
+
+void PipelineCache::SetVertexFormats() {
     const auto* vs_info = infos[static_cast<u32>(SwStage::Vertex)];
     if (vs_info && fetch_shader && !instance.IsVertexInputDynamicState()) {
         // Without vertex input dynamic state, the pipeline needs to specialize on format.
@@ -682,12 +701,10 @@ bool PipelineCache::RefreshGraphicsStages() {
             ASSERT_MSG(vertex_binding < MaxVertexBufferCount,
                        "Vertex attribute binding count exceeded limit: {} >= {}", vertex_binding,
                        MaxVertexBufferCount);
-            key.vertex_buffer_formats[vertex_binding++] =
+            graphics_key.vertex_buffer_formats[vertex_binding++] =
                 Vulkan::LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
         }
     }
-
-    return true;
 }
 
 bool PipelineCache::RefreshComputeKey() {
@@ -734,8 +751,13 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
 
 PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_stage,
                                                 const Shader::ShaderParams& params,
-                                                Shader::Backend::Bindings& binding) {
-    auto runtime_info = BuildRuntimeInfo(hw_stage, sw_stage);
+                                                Shader::Backend::Bindings& binding,
+                                                const RecordedStage* recorded) {
+    if (recorded) {
+        runtime_infos[u32(sw_stage)] = recorded->runtime_info;
+    }
+    auto runtime_info = recorded ? recorded->runtime_info : BuildRuntimeInfo(hw_stage, sw_stage);
+    const auto* replayed = recorded ? &recorded->inputs : nullptr;
     if (sw_stage == SwStage::Fragment) {
         fs_export_targets = runtime_info.hw.fs.export_targets;
     }
@@ -743,6 +765,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     if (new_program) {
         it_pgm.value() = std::make_unique<Program>(hw_stage, sw_stage, params);
         auto& program = it_pgm.value();
+        program->info.replayed = replayed;
         auto start = binding;
         const auto module = CompileModule(program->info, runtime_info, params.code, 0, binding);
         auto spec = Shader::StageSpecialization(program->info, runtime_info, profile, start);
@@ -760,6 +783,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     auto& info = program->info;
     info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
     info.user_data = params.user_data;
+    info.replayed = replayed;
     info.RefreshFlatBuf();
     auto spec = Shader::StageSpecialization(info, runtime_info, profile, binding);
 
@@ -771,6 +795,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     const auto it = std::ranges::find(program->modules, spec, &Program::Module::spec);
     if (it == program->modules.end()) {
         auto new_info = Shader::Info(hw_stage, sw_stage, params);
+        new_info.replayed = replayed;
         module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
 
         RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);

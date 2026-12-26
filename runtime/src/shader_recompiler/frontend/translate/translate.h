@@ -70,7 +70,7 @@ public:
     void TranslateInstruction(const GcnInst& inst);
 
     // Instruction categories
-    void EmitPrologue(IR::Block* first_block);
+    void EmitPrologue(IR::Block* first_block, std::vector<IR::Inst*>& stepped_instance_ids);
     void EmitFetch(const GcnInst& inst);
     void EmitExport(const GcnInst& inst);
     void EmitFlowControl(const GcnInst& inst);

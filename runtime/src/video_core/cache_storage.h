@@ -33,6 +33,11 @@ public:
     }
     void FinishPreload();
 
+    /// Deletes everything that is stored for the game.
+    void Clear();
+
+    u32 Count(BlobType type) const;
+
     bool Save(BlobType type, const std::string& name, std::vector<u8>&& data);
     bool Save(BlobType type, const std::string& name, std::vector<u32>&& data);
 

@@ -46,7 +46,7 @@ void EmitControlFlowGraph(IR::Program& program, Pools& pools, Gcn::CFG& cfg,
                              std::span{program.ins_list}.subspan(start, size));
         program.blocks.push_back(ir_block);
     }
-    translator.EmitPrologue(program.blocks.front());
+    translator.EmitPrologue(program.blocks.front(), program.stepped_instance_ids);
     ASSERT_MSG(!program.info.translation_failed, "Shader translation has failed");
     for (auto& block : cfg) {
         auto* ir_block = block.ir_block;
@@ -184,6 +184,13 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
         Shader::Optimization::LowerMovRelPass(program, runtime_info, movrel_bounds);
     }
     Shader::Optimization::SsaRewritePass(program);
+    // The writes to registers mean nothing any more, but are still there.
+    info.uses_step_rates =
+        std::ranges::any_of(program.stepped_instance_ids, [](const IR::Inst* inst) {
+            return std::ranges::any_of(inst->Uses(), [](const IR::Use& use) {
+                return use.user->GetOpcode() != IR::Opcode::SetVectorRegister;
+            });
+        });
     Shader::Optimization::ConstantPropagationPass(program.post_order_blocks);
     Shader::Optimization::ReadLaneEliminationPass(program);
     if (info.sw_stage == SwStage::TessellationControl) {

@@ -82,7 +82,8 @@ Translator::Translator(Info& info_, const RuntimeInfo& runtime_info_, const Prof
     });
 }
 
-void Translator::EmitPrologue(IR::Block* first_block) {
+void Translator::EmitPrologue(IR::Block* first_block,
+                              std::vector<IR::Inst*>& stepped_instance_ids) {
     ir = IR::IREmitter(*first_block, first_block->begin());
 
     ir.Prologue();
@@ -142,23 +143,20 @@ void Translator::EmitPrologue(IR::Block* first_block) {
                 ++dst_vreg;
             }
         } else {
+            const auto step = [&](u32 step_rate) {
+                const IR::U32 stepped = step_rate != 0
+                                            ? ir.IDiv(instance_id, ir.Imm32(step_rate))
+                                            : IR::U32{ir.BitwiseAnd(instance_id, ir.Imm32(0))};
+                stepped_instance_ids.push_back(stepped.Inst());
+                return stepped;
+            };
             // v1: instance ID, step rate 0
             if (runtime_info.props.num_input_vgprs > 0) {
-                if (runtime_info.sw.vs.step_rate_0 != 0) {
-                    ir.SetVectorReg(dst_vreg++,
-                                    ir.IDiv(instance_id, ir.Imm32(runtime_info.sw.vs.step_rate_0)));
-                } else {
-                    ir.SetVectorReg(dst_vreg++, ir.Imm32(0));
-                }
+                ir.SetVectorReg(dst_vreg++, step(runtime_info.sw.vs.step_rate_0));
             }
             // v2: instance ID, step rate 1
             if (runtime_info.props.num_input_vgprs > 1) {
-                if (runtime_info.sw.vs.step_rate_1 != 0) {
-                    ir.SetVectorReg(dst_vreg++,
-                                    ir.IDiv(instance_id, ir.Imm32(runtime_info.sw.vs.step_rate_1)));
-                } else {
-                    ir.SetVectorReg(dst_vreg++, ir.Imm32(0));
-                }
+                ir.SetVectorReg(dst_vreg++, step(runtime_info.sw.vs.step_rate_1));
             }
         }
 

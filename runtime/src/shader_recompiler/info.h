@@ -20,6 +20,7 @@
 #include "shader_recompiler/params.h"
 #include "shader_recompiler/resource.h"
 #include "shader_recompiler/runtime_info.h"
+#include "shader_recompiler/stage_inputs.h"
 
 namespace Serialization {
 struct Archive;
@@ -59,6 +60,9 @@ struct InfoPersistent {
     bool has_fetch_shader{};
     bool has_bitwise_xor{};
     bool uses_dma{};
+    /// Whether the code reads the instance index divided by a step rate. Only then do the step rates
+    /// matter, which are often left over from an earlier draw.
+    bool uses_step_rates{true};
 
     InfoPersistent() = default;
     InfoPersistent(HwStage hw_stage_, SwStage sw_stage_, u64 pgm_hash_)
@@ -104,6 +108,9 @@ struct Info : InfoPersistent {
     std::span<const u32> user_data;
     std::vector<u32> flattened_ud_buf;
     PersistentSrtInfo srt_info;
+
+    const StageInputs* replayed{}; ///< Stands in for the memory of the game, which doesn't run yet.
+    StageInputs* recorded{};       ///< Gets what is read from the memory of the game.
 
     AttributeFlags loads{};
     AttributeFlags stores{};
@@ -178,13 +185,26 @@ struct Info : InfoPersistent {
     template <typename T>
     T ReadUdReg(u32 ptr_index, u32 dword_offset) const noexcept {
         T data;
-        const u32* base = user_data.data();
-        if (ptr_index != IR::NumScalarRegs) {
-            std::memcpy(&base, &user_data[ptr_index], sizeof(base));
-            base = reinterpret_cast<const u32*>(VAddr(base) & 0xFFFFFFFFFFFFULL);
+        if (ptr_index == IR::NumScalarRegs) {
+            std::memcpy(&data, user_data.data() + dword_offset, sizeof(T));
+            return data;
         }
-        std::memcpy(&data, base + dword_offset, sizeof(T));
+        VAddr base;
+        std::memcpy(&base, &user_data[ptr_index], sizeof(base));
+        ReadMemory((base & 0xFFFFFFFFFFFFULL) + dword_offset * sizeof(u32), &data, sizeof(T));
         return data;
+    }
+
+    /// Reads the memory of the game, or its record.
+    void ReadMemory(VAddr address, void* data, size_t size) const noexcept {
+        if (replayed) {
+            replayed->Load(address, data, size);
+            return;
+        }
+        std::memcpy(data, reinterpret_cast<const void*>(address), size);
+        if (recorded) {
+            recorded->Save(address, data, size);
+        }
     }
 
     void AddBindings(Backend::Bindings& bnd) const {
@@ -197,6 +217,11 @@ struct Info : InfoPersistent {
 
     void RefreshFlatBuf() {
         flattened_ud_buf.resize(srt_info.flattened_bufsize_dw);
+        if (replayed) {
+            const size_t size = std::min(flattened_ud_buf.size(), replayed->flattened_ud_buf.size());
+            std::copy_n(replayed->flattened_ud_buf.begin(), size, flattened_ud_buf.begin());
+            return;
+        }
         ASSERT(user_data.size() <= NUM_USER_DATA_REGS);
         std::memcpy(flattened_ud_buf.data(), user_data.data(), user_data.size_bytes());
         if (srt_info.walker_func) {
@@ -208,10 +233,7 @@ struct Info : InfoPersistent {
         ASSERT(tess_consts_dword_offset >= 0); // We've already tracked the V# UD
         auto buf = ReadUdReg<AmdGpu::Buffer>(static_cast<u32>(tess_consts_ptr_base),
                                              static_cast<u32>(tess_consts_dword_offset));
-        VAddr tess_constants_addr = buf.base_address;
-        memcpy(&tess_constants,
-               reinterpret_cast<TessellationDataConstantBuffer*>(tess_constants_addr),
-               sizeof(tess_constants));
+        ReadMemory(buf.base_address, &tess_constants, sizeof(tess_constants));
     }
 
     void Serialize(Serialization::Archive& ar) const;

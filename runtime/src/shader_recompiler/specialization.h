@@ -115,6 +115,15 @@ struct StageSpecialization {
                              spec.dst_sel = sharp.DstSelect();
                          });
         }
+        if (info_.sw_stage == SwStage::Vertex && !info_.uses_step_rates &&
+            std::ranges::none_of(fetch_shader_data.attributes, [](const auto& attribute) {
+                using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
+                return attribute.GetStepRate() == InstanceIdType::OverStepRate0 ||
+                       attribute.GetStepRate() == InstanceIdType::OverStepRate1;
+            })) {
+            runtime_info.sw.vs.step_rate_0 = 0;
+            runtime_info.sw.vs.step_rate_1 = 0;
+        }
         u32 binding{};
         ForEachSharp(binding, buffers, info->buffers,
                      [](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {

@@ -153,10 +153,7 @@ struct ImageResource {
             return AmdGpu::Image::Null(is_depth);
         }
         AmdGpu::Image image{};
-        std::memcpy(&image,
-                    reinterpret_cast<const u8*>(static_cast<uintptr_t>(table.base_address)) +
-                        slot * sizeof(AmdGpu::Image),
-                    sizeof(image));
+        info.ReadMemory(table.base_address + slot * sizeof(AmdGpu::Image), &image, sizeof(image));
         return Finalize(image);
     }
 

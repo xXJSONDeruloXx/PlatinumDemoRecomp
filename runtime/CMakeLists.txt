@@ -235,6 +235,21 @@ set(EMULATOR_VERSION_PATCH "1")
 set(PORT_VERSION_MAJOR "0")
 set(PORT_VERSION_MINOR "1")
 set(PORT_VERSION_PATCH "0")
+# Stored shaders are only good for the version of the translator that made them.
+file(GLOB_RECURSE TRANSLATOR_SOURCES CONFIGURE_DEPENDS
+     src/shader_recompiler/*.cpp src/shader_recompiler/*.h
+     src/video_core/renderer_vulkan/vk_*pipeline*.cpp src/video_core/renderer_vulkan/vk_*pipeline*.h)
+set(TRANSLATOR_HASHES "")
+foreach(SOURCE ${TRANSLATOR_SOURCES})
+    file(SHA256 ${SOURCE} SOURCE_HASH)
+    string(APPEND TRANSLATOR_HASHES ${SOURCE_HASH})
+endforeach()
+string(SHA256 SHADER_BUILD "${TRANSLATOR_HASHES}")
+string(SUBSTRING ${SHADER_BUILD} 0 16 SHADER_BUILD)
+set_source_files_properties(src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp PROPERTIES
+                            COMPILE_DEFINITIONS "SHADER_BUILD=0x${SHADER_BUILD}ull")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TRANSLATOR_SOURCES})
+
 set_source_files_properties(src/dist/shadps4.rc PROPERTIES COMPILE_DEFINITIONS "PORT_VERSION_MAJOR=${PORT_VERSION_MAJOR};PORT_VERSION_MINOR=${PORT_VERSION_MINOR};PORT_VERSION_PATCH=${PORT_VERSION_PATCH}")
 
 set(APP_VERSION_NUM "${EMULATOR_VERSION_MAJOR}.${EMULATOR_VERSION_MINOR}.${EMULATOR_VERSION_PATCH}")
@@ -961,6 +976,8 @@ set(COMMON src/common/logging/classes.cpp
            src/port/dlss_files.h
            src/port/game_folder.cpp
            src/port/game_folder.h
+           src/port/game_shaders.cpp
+           src/port/game_shaders.h
            src/port/guest_patcher.h
            src/port/guest_patches.cpp
            src/port/guest_patches.h
@@ -973,6 +990,8 @@ set(COMMON src/common/logging/classes.cpp
            src/port/menu.h
            src/port/mouse.cpp
            src/port/mouse.h
+           src/port/preparation.cpp
+           src/port/preparation.h
            src/port/settings.cpp
            src/port/settings.h
            src/port/test_input.cpp
@@ -1176,6 +1195,7 @@ set(SHADER_RECOMPILER src/shader_recompiler/profile.h
                       src/shader_recompiler/params.h
                       src/shader_recompiler/runtime_info.h
                       src/shader_recompiler/specialization.h
+                      src/shader_recompiler/stage_inputs.h
                       src/shader_recompiler/backend/bindings.h
                       src/shader_recompiler/backend/spirv/emit_spirv.cpp
                       src/shader_recompiler/backend/spirv/emit_spirv.h
@@ -1331,6 +1351,7 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/vk_pipeline_cache.h
                src/video_core/renderer_vulkan/vk_pipeline_common.cpp
                src/video_core/renderer_vulkan/vk_pipeline_common.h
+               src/video_core/renderer_vulkan/vk_pipeline_records.cpp
                src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
                src/video_core/renderer_vulkan/vk_pipeline_serialization.h
                src/video_core/renderer_vulkan/vk_platform.cpp
@@ -1620,6 +1641,11 @@ add_compile_definitions(BOOST_ASIO_STANDALONE)
 target_include_directories(shadps4 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(shadps4 PRIVATE externals/fidelityfx-api/include)
 add_subdirectory(dlss_bridge)
+
+# Which pipelines the game needs, see tools/pack_pipelines.py.
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/port/pipelines.bin")
+    configure_file(src/port/pipelines.bin "${CMAKE_CURRENT_BINARY_DIR}/pipelines.bin" COPYONLY)
+endif()
 
 # FSR is a library that AMD built and signed. It is fetched by tools/fetch_upscalers.py.
 set(FSR_LIBRARY "${CMAKE_CURRENT_SOURCE_DIR}/../deps/fsr/PrebuiltSignedDLL/amd_fidelityfx_vk.dll"

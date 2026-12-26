@@ -259,6 +259,36 @@ void DataBase::ForEachBlob(BlobType type, const std::function<void(std::vector<u
     }
 }
 
+u32 DataBase::Count(BlobType type) const {
+    if (EmulatorSettings.IsPipelineCacheArchived()) {
+        return mz_zip_reader_get_num_files(&zip_ar);
+    }
+    const auto extension = "." + GetBlobFileExtension(type);
+    return static_cast<u32>(
+        std::ranges::count_if(std::filesystem::directory_iterator{cache_path}, [&](const auto& entry) {
+            return entry.path().extension() == extension;
+        }));
+}
+
+void DataBase::Clear() {
+    if (EmulatorSettings.IsPipelineCacheArchived()) {
+        return;
+    }
+    std::vector<std::filesystem::path> files;
+    for (const auto& entry : std::filesystem::directory_iterator{cache_path}) {
+        for (const auto type : {BlobType::ShaderMeta, BlobType::ShaderBinary,
+                                BlobType::PipelineKey, BlobType::ShaderProfile}) {
+            if (entry.path().extension() == "." + GetBlobFileExtension(type)) {
+                files.push_back(entry.path());
+            }
+        }
+    }
+    std::error_code error;
+    for (const auto& file : files) {
+        std::filesystem::remove(file, error);
+    }
+}
+
 void DataBase::FinishPreload() {
     if (EmulatorSettings.IsPipelineCacheArchived()) {
         mz_zip_writer_init_from_reader(&zip_ar, cache_path.string().c_str());

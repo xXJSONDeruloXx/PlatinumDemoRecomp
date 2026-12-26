@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <bit>
 #include <utility>
 #include "common/assert.h"
 #include "shader_recompiler/frontend/decode.h"
@@ -52,6 +53,17 @@ bool ParseFetchShader(const Shader::Info& info, FetchShaderData& out_fetch_data)
         u32 base_sgpr{};
     };
     std::array<VsharpLoad, 104> loads{};
+
+    if (info.replayed) {
+        const auto& layout = info.replayed->vertex_layout;
+        for (const u64 attribute : layout.attributes) {
+            out_fetch_data.attributes.push_back(std::bit_cast<VertexAttribute>(attribute));
+        }
+        out_fetch_data.vertex_offset_sgpr = layout.vertex_offset_sgpr;
+        out_fetch_data.instance_offset_sgpr = layout.instance_offset_sgpr;
+        out_fetch_data.size = layout.code_size;
+        return true;
+    }
 
     const auto* code = GetFetchShaderCode(info, info.fetch_shader_sgpr_base);
     const u32* ptr = code;
@@ -132,6 +144,16 @@ bool ParseFetchShader(const Shader::Info& info, FetchShaderData& out_fetch_data)
     }
 
     out_fetch_data.size = (ptr - code) * sizeof(u32);
+    if (info.recorded) {
+        auto& layout = info.recorded->vertex_layout;
+        layout.attributes.clear();
+        for (const auto& attribute : out_fetch_data.attributes) {
+            layout.attributes.push_back(std::bit_cast<u64>(attribute));
+        }
+        layout.vertex_offset_sgpr = out_fetch_data.vertex_offset_sgpr;
+        layout.instance_offset_sgpr = out_fetch_data.instance_offset_sgpr;
+        layout.code_size = out_fetch_data.size;
+    }
     return true;
 }
 

@@ -20,6 +20,7 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
 - **Prompts for what you play with**: the game shows your keys, Xbox buttons or PlayStation buttons, and changes them as
   you switch
 - **Settings inside the game** with F1, or View and Menu on a controller. Most changes show at once.
+- **Shaders translated before the game starts**, so that things don't stutter when they first appear
 - Anisotropic filtering, borderless fullscreen, VSync
 
 ![The interface in the corners of an ultrawide picture](docs/images/hud-ultrawide.jpg)
@@ -46,7 +47,8 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
    decrypted first. This project can't do that.
 3. Start `PlatinumDemoRecomp.exe` and choose that folder. It is asked for only once.
 
-The first minutes stutter: the graphics driver has to prepare each effect the first time it appears.
+The first start takes a little longer, because all graphics are prepared then. The same happens after an update of the
+port or of the graphics driver.
 
 You need 64-bit Windows 10 or 11, a processor with AVX2, 16 GB of memory, and a graphics card with Vulkan 1.3 and an
 up-to-date driver. Large scenes, like the city, take a fast processor.
@@ -88,12 +90,15 @@ one game, and wouldn't exist without the work of its authors. On top of it come:
 - fixes to the runtime for wrong pictures, flicker and crashes that this game showed
 - the settings menu, button prompts, mouse input and key bindings
 
-The changes are in [`runtime/src/port`](runtime/src/port) and in the history of `runtime`. Translating the shaders ahead
-of time and replacing more of the engine with native code are the next goals.
+- a translation of the shaders ahead of time. The port brings a list of the graphics states that whole playthroughs went
+  through, finds the shaders for them in your copy of the game, and keeps the result. What the list lacks is translated
+  when it is first used
+
+The changes are in [`runtime/src/port`](runtime/src/port) and in the history of `runtime`. Replacing more of the engine
+with native code is the next goal, and [ray tracing](docs/ray-tracing.md) is planned.
 
 ## Known faults
 
-- Stutter when something appears for the first time.
 - The city runs far below the frame rate of the other places, because the processor holds it back.
 - With "Game's own" antialiasing, edges look rougher than with DLSS or FSR.
 - The store at the end of the demo is reported as closed. There is nothing left to order there.
@@ -117,6 +122,10 @@ The third step downloads AMD's FSR library and NVIDIA's DLSS SDK, which has
 
 `tools/harness` is how the port is tested: `playthrough.py` starts the game, plays it from beginning to end by itself and
 takes pictures on the way. `tools/re` has what was used to study the game's code and files.
+
+`runtime/src/port/pipelines.bin` lists the graphics states for the translation ahead of time. To renew it, set
+`PLATINUM_RECORD_PIPELINES` to the path of a new file, play, and run `python tools/pack_pipelines.py FILE`. It adds what
+the list doesn't have yet. No code of the game gets into it.
 
 ## Credits and licenses
 

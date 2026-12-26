@@ -19,6 +19,8 @@ struct Program {
     BlockList post_order_blocks;
     std::vector<Gcn::GcnInst> ins_list;
     u32 next_reg_index{};
+    /// What the shader gets as the instance index divided by the two step rates.
+    std::vector<Inst*> stepped_instance_ids;
     Info& info;
 };
 

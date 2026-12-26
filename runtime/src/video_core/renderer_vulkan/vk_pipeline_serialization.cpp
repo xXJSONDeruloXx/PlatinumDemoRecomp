@@ -1,20 +1,22 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <xxhash.h>
+
 #include "common/serdes.h"
-#include "core/emulator_settings.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 103u;
 static constexpr u32 ShaderMetaVersion = 8u;
-static constexpr u32 PipelineKeyVersion = 5u;
+static constexpr u32 PipelineKeyVersion = 6u;
 } // namespace Serialization
 
 namespace Vulkan {
@@ -191,6 +193,7 @@ void GraphicsPipeline::SerializationSupport::Serialize(Serialization::Archive& a
     sdata.Write(multisampling);
     sdata.Write(tcs);
     sdata.Write(tes);
+    sdata.Write(fragment);
 }
 
 bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive& ar) {
@@ -202,6 +205,7 @@ bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive&
     sdata.Read(multisampling);
     sdata.Read(tcs);
     sdata.Read(tes);
+    sdata.Read(fragment);
     return true;
 }
 
@@ -262,39 +266,23 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
         return false;
     }
 
-    // Permutation hash depends on shader variation index. To prevent collisions, we need insert it
-    // at the exact position rather than append
-
-    vk::ShaderModule module{};
-    const auto shader_name =
-        GetShaderName(program->info.hw_stage, program->info.pgm_hash, perm_idx);
-
     auto [it_pgm, new_program] = program_cache.try_emplace(program->info.pgm_hash);
     if (new_program) {
-        module = CompileSPV(spv, instance.GetDevice());
-        SetObjectName(instance.GetDevice(), module, shader_name);
         it_pgm.value() = std::move(program);
-    } else {
-        const auto& it = std::ranges::find(it_pgm.value()->modules, spec, &Program::Module::spec);
-        if (it != it_pgm.value()->modules.end()) {
-            // A matching permutation is valid only at its original index. A different index means
-            // the store holds entries from more than one cache generation, so this pipeline is
-            // left to compile at runtime.
-            const auto idx = std::distance(it_pgm.value()->modules.begin(), it);
-            if (perm_idx != idx) {
-                LOG_WARNING(Render_Vulkan,
-                            "Cached permutation {} of {}_{:x} conflicts with index {}, skipping "
-                            "preload",
-                            perm_idx, program->info.hw_stage, program->info.pgm_hash, idx);
-                return false;
-            }
-            module = it->module;
-        } else {
-            module = CompileSPV(spv, instance.GetDevice());
-        SetObjectName(instance.GetDevice(), module, shader_name);
-        }
     }
-    it_pgm.value()->InsertPermut(module, std::move(spec), perm_idx);
+
+    // The store is of one build and one graphics card, so the index identifies the permutation.
+    auto& permutations = it_pgm.value()->modules;
+    if (perm_idx >= permutations.size() || !permutations[perm_idx].spec.Valid()) {
+        const auto& info = it_pgm.value()->info;
+        const auto module = CompileSPV(spv, instance.GetDevice());
+        SetObjectName(instance.GetDevice(), module,
+                      GetShaderName(info.hw_stage, info.pgm_hash, perm_idx));
+        spec.info = &info;
+        it_pgm.value()->InsertPermut(module, std::move(spec), perm_idx);
+    }
+    const auto module = permutations[perm_idx].module;
+    runtime_infos[stage] = permutations[perm_idx].spec.runtime_info;
 
     infos[stage] = &it_pgm.value()->info;
     modules[stage] = module;
@@ -305,48 +293,39 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
     return true;
 }
 
-void PipelineCache::WarmUp() {
-    if (!EmulatorSettings.IsPipelineCacheEnabled()) {
-        return;
+void PipelineCache::WarmUp(const Progress& progress) {
+    auto& storage = Storage::DataBase::Instance();
+    storage.Open();
+
+    // What is stored fits one graphics card and one version of the translator.
+    std::vector<u8> description(sizeof(profile) + sizeof(u64));
+    const u64 build = SHADER_BUILD;
+    std::memcpy(description.data(), &profile, sizeof(profile));
+    std::memcpy(description.data() + sizeof(profile), &build, sizeof(build));
+    std::vector<u8> stored_description{};
+    storage.Load(Storage::BlobType::ShaderProfile, "profile", stored_description);
+    if (stored_description != description) {
+        LOG_INFO(Render_Vulkan, "Starting a new store of pipelines");
+        storage.Clear();
+        storage.Save(Storage::BlobType::ShaderProfile, "profile", std::move(description));
     }
 
-    Storage::DataBase::Instance().Open();
+    const auto records = ReadRecords();
+    std::vector<u8> records_id(sizeof(u64));
+    const u64 records_hash = XXH3_64bits(records.data(), records.size());
+    std::memcpy(records_id.data(), &records_hash, sizeof(records_hash));
+    std::vector<u8> replayed_id{};
+    storage.Load(Storage::BlobType::ShaderProfile, "records", replayed_id);
 
-    // Check if cache is compatible
-    std::vector<u8> profile_data{};
-    Storage::DataBase::Instance().Load(Storage::BlobType::ShaderProfile, "profile", profile_data);
-    if (profile_data.empty()) {
-        Storage::DataBase::Instance().FinishPreload();
-
-        profile_data.resize(sizeof(profile));
-        std::memcpy(profile_data.data(), &profile, sizeof(profile));
-        Storage::DataBase::Instance().Save(Storage::BlobType::ShaderProfile, "profile",
-                                           std::move(profile_data));
-        return;
-    }
-    if (profile_data.size() != sizeof(Shader::Profile)) {
-        LOG_WARNING(Render,
-                    "Pipeline cache profile has unexpected size ({} != {}). Ignoring the cache",
-                    profile_data.size(), sizeof(Shader::Profile));
-        Storage::DataBase::Instance().Close();
-        return;
-    }
-
-    Shader::Profile cached_profile{};
-    std::memcpy(&cached_profile, profile_data.data(), sizeof(cached_profile));
-    if (cached_profile != profile) {
-        LOG_WARNING(Render,
-                    "Pipeline cache isn't compatible with current system. Ignoring the cache");
-        Storage::DataBase::Instance().Close();
-        return;
-    }
-
+    const u32 num_stored = storage.Count(Storage::BlobType::PipelineKey);
     u32 num_pipelines{};
     u32 num_total_pipelines{};
 
-    Storage::DataBase::Instance().ForEachBlob(
+    storage.ForEachBlob(
         Storage::BlobType::PipelineKey, [&](std::vector<u8>&& data) {
-            ++num_total_pipelines;
+            if (!progress(num_total_pipelines++, num_stored)) {
+                return;
+            }
 
             Serialization::Archive ar{std::move(data)};
             Serialization::Reader pldata{ar};
@@ -372,13 +351,14 @@ void PipelineCache::WarmUp() {
             }
         });
 
-    LOG_INFO(Render, "Preloaded {} pipelines", num_pipelines);
-    if (num_total_pipelines > num_pipelines) {
-        LOG_WARNING(Render, "{} stale pipelines were found. Consider re-generating the cache",
-                    num_total_pipelines - num_pipelines);
-    }
+    LOG_INFO(Render_Vulkan, "Loaded {} of {} stored pipelines", num_pipelines, num_total_pipelines);
+    storage.FinishPreload();
 
-    Storage::DataBase::Instance().FinishPreload();
+    if (replayed_id != records_id && !records.empty()) {
+        if (ReplayPipelines(records, progress)) {
+            storage.Save(Storage::BlobType::ShaderProfile, "records", std::move(records_id));
+        }
+    }
 }
 
 void PipelineCache::Sync() {

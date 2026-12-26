@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <functional>
 #include <variant>
 #include <tsl/robin_map.h>
 #include "shader_recompiler/profile.h"
@@ -30,6 +31,10 @@ struct Archive;
 
 namespace Shader {
 struct Info;
+}
+
+namespace Port {
+class GameShaders;
 }
 
 namespace Vulkan {
@@ -64,6 +69,14 @@ struct Program {
     }
 };
 
+/// A shader of a recorded pipeline, see vk_pipeline_records.cpp.
+struct RecordedStage {
+    u64 hash;
+    Shader::RuntimeInfo runtime_info;
+    Shader::StageInputs inputs;
+    std::span<const u32> code;
+};
+
 struct DrawIndirectParams {
     u16 vertex_sgpr_offset;
     u32 instance_sgpr_offset;
@@ -76,7 +89,11 @@ public:
                            AmdGpu::Liverpool* liverpool, u32 sparse_page_shift);
     ~PipelineCache();
 
-    void WarmUp();
+    /// Is told how many pipelines are ready and how many there are. Returns false to stop.
+    using Progress = std::function<bool(u32 done, u32 total)>;
+
+    /// Makes the pipelines that are stored or recorded.
+    void WarmUp(const Progress& progress);
     void Sync();
 
     bool LoadComputePipeline(Serialization::Archive& ar);
@@ -89,7 +106,8 @@ public:
 
     using Result = std::tuple<const Shader::Info*, vk::ShaderModule, u64>;
     Result GetProgram(Shader::HwStage hw_stage, Shader::SwStage sw_stage,
-                      const Shader::ShaderParams& params, Shader::Backend::Bindings& binding);
+                      const Shader::ShaderParams& params, Shader::Backend::Bindings& binding,
+                      const RecordedStage* recorded = nullptr);
 
     std::optional<vk::ShaderModule> ReplaceShader(vk::ShaderModule module,
                                                   std::span<const u32> spv_code);
@@ -102,6 +120,20 @@ public:
     }
 
 private:
+    enum class ReplayResult { Made, Known, Skipped };
+
+    /// Appends the current pipeline to the file that PLATINUM_RECORD_PIPELINES names, if any.
+    void RecordPipeline(bool is_compute);
+    /// Makes all recorded pipelines.
+    /// Returns whether it got through all of them.
+    bool ReplayPipelines(std::span<const u8> records, const Progress& progress);
+    ReplayResult ReplayPipeline(Serialization::Archive& record, const Port::GameShaders& shaders);
+
+    /// Returns the pipeline of the current key and whether it is new.
+    std::pair<const GraphicsPipeline*, bool> FindOrMakeGraphicsPipeline();
+    std::pair<const ComputePipeline*, bool> FindOrMakeComputePipeline();
+    void SetVertexFormats();
+
     bool RefreshGraphicsKey();
     bool RefreshGraphicsStages();
     bool RefreshComputeKey();

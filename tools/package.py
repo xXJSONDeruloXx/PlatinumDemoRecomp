@@ -44,7 +44,7 @@ def runtime_libraries():
 
 def contents():
     """Yields every file with its name in the archive."""
-    for name in ("PlatinumDemoRecomp.exe", "dlss_bridge.dll", "amd_fidelityfx_vk.dll"):
+    for name in ("PlatinumDemoRecomp.exe", "pipelines.bin", "dlss_bridge.dll", "amd_fidelityfx_vk.dll"):
         yield BUILD / name, name
     for name in ("msvcp140.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
         yield runtime_libraries() / name, name
