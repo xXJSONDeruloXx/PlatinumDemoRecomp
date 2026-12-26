@@ -15,6 +15,7 @@ DULL = re.compile(r"/(presetFilePath_|positionX|positionY|comment_|isBrowsable_|
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     text = subprocess.run([sys.executable, str(Path(__file__).with_name("exml.py")), sys.argv[1], "."],
                           capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
     wanted = re.compile(sys.argv[2], re.IGNORECASE) if len(sys.argv) > 2 else None

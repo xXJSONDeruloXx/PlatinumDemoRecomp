@@ -67,6 +67,20 @@ if (ARCHITECTURE STREQUAL "x86_64")
     add_compile_options(-march=x86-64-v3)
 endif()
 
+# The port's builds, see README.md. "Record" notes which code the game keeps busy, "Release"
+# optimises the whole program with those notes. Both need clang-cl and lld-link.
+set(PORT_BUILD "" CACHE STRING "Empty for a quick build, or Record or Release")
+set(PORT_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/src/port/hot_code.profdata")
+if (PORT_BUILD STREQUAL "Record")
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-generate>")
+    add_compile_definitions(PORT_RECORDS_PROFILE)
+elseif (PORT_BUILD STREQUAL "Release")
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-flto=thin>"
+                        "$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-use=${PORT_PROFILE}>"
+                        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-profile-instr-unprofiled>"
+                        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-profile-instr-out-of-date>")
+endif()
+
 if (WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     # Asserts and logs name their source file. Without this they would name the builder's folders too.
     cmake_path(GET CMAKE_SOURCE_DIR PARENT_PATH PORT_ROOT)
@@ -970,6 +984,9 @@ set(COMMON src/common/logging/classes.cpp
            src/port/chapters.h
            src/port/menu_flow_patch.cpp
            src/port/menu_flow_patch.h
+           src/port/intro_patch.cpp
+           src/port/intro_patch.h
+           src/port/guest_detour.h
            src/port/pedal_patch.cpp
            src/port/pedal_patch.h
            src/port/controls.cpp

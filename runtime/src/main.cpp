@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <chrono>
+#include <thread>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -37,7 +39,20 @@
 #include <sys/resource.h>
 #endif
 
+#ifdef PORT_RECORDS_PROFILE
+extern "C" int __llvm_profile_write_file();
+#endif
+
 int main(int argc, char* argv[]) {
+#ifdef PORT_RECORDS_PROFILE
+    // The ways in which the game ends skip its own way to write the file.
+    std::thread{[] {
+        while (true) {
+            std::this_thread::sleep_for(std::chrono::seconds{10});
+            __llvm_profile_write_file();
+        }
+    }}.detach();
+#endif
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
 #endif

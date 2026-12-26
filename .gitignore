@@ -1,4 +1,6 @@
 /build/
+/build-*/
+*.profraw
 /dist/
 /captures/
 /user/
@@ -10,5 +12,5 @@ __pycache__/
 *.self
 eboot.bin
 CUSA*/
-/build.log
+/build*.log
 /deps/

@@ -1,4 +1,4 @@
-"""Pack a release for Windows out of build/ into dist/.
+"""Pack a release for Windows out of build-release/ into dist/.
 
     python tools/package.py v0.1.0
 
@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT / "build"
+BUILD = ROOT / "build-release"
 FORBIDDEN = re.compile(r"nvngx|\.(pkg|prx|sprx|earc|self|sfo|pdb|map)$|eboot", re.I)
 LICENSE_NAMES = re.compile(r"^(licen[sc]e|copying|copyright|notice)([.\-_].*)?$", re.I)
 

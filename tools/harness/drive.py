@@ -141,6 +141,7 @@ def send_pad(hwnd, name, down):
 
 
 def send_key(hwnd, name, down):
+    name = name.lower()
     if name.startswith("pad."):
         send_pad(hwnd, name[4:], down)
         return

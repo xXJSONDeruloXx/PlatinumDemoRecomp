@@ -24,6 +24,8 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
   you switch
 - **Settings inside the game** with F1, or View and Menu on a controller. Most changes show at once.
 - **Shaders translated before the game starts**, so that things don't stutter when they first appear
+- **A field of view** from 80 % to 150 % for the camera behind the player
+- **Skipping the logos**, and the opening scenes too if you like
 - Anisotropic filtering, borderless fullscreen, VSync
 
 ![The interface in the corners of an ultrawide picture](docs/images/hud-ultrawide.jpg)
@@ -140,6 +142,12 @@ takes pictures on the way. `profile_cpu.py` shows where the processor spends its
 `runtime/src/port/pipelines.bin` lists the graphics states for the translation ahead of time. To renew it, set
 `PLATINUM_RECORD_PIPELINES` to the path of a new file, play, and run `python tools/pack_pipelines.py FILE`. It adds what
 the list doesn't have yet. No code of the game gets into it.
+
+`build.bat release` makes the optimised build that the releases have, in `build-release`. It takes much longer and runs
+about a quarter faster where the processor is the limit, because the compiler knows from
+`runtime/src/port/hot_code.profdata` which code matters. To renew that file, build with `build.bat record`, play with
+`LLVM_PROFILE_FILE` set to the path of a new file, and run
+`llvm-profdata merge -sparse -o runtime/src/port/hot_code.profdata FILE`.
 
 ## Credits and licenses
 
