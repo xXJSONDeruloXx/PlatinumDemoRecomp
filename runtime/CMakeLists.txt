@@ -994,6 +994,8 @@ set(COMMON src/common/logging/classes.cpp
            src/port/preparation.h
            src/port/settings.cpp
            src/port/settings.h
+           src/port/signal_patch.cpp
+           src/port/signal_patch.h
            src/port/test_input.cpp
            src/port/test_input.h
            src/port/ray_tracer.cpp
