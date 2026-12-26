@@ -539,7 +539,43 @@ void TextureCache::DropOutdatedParents(const ImageInfo& info, SmallVector<ImageI
     image_ids = std::move(kept);
 }
 
-ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
+ImageId TextureCache::FindTextureImage(const AmdGpu::Image& sharp,
+                                       const Shader::ImageResource& resource,
+                                       std::optional<u32> mip, ImageDesc& desc) {
+    // All that a description is made of.
+    const auto raw_sharp = std::bit_cast<std::array<u64, 4>>(sharp);
+    const u64 traits = u64{resource.is_depth} | u64{resource.is_array} << 1 |
+                       u64{resource.is_written} << 2 | u64{mip ? *mip + 1 : 0} << 8;
+    u64 hash = traits;
+    for (const u64 part : raw_sharp) {
+        hash = (hash ^ part) * 0x9E3779B97F4A7C15ull;
+        hash ^= hash >> 32;
+    }
+    auto& known = known_textures[hash % NumKnownTextures];
+    if (known.image_set_version == image_set_version && known.sharp == raw_sharp &&
+        known.traits == traits) {
+        desc = known.desc;
+        Image& image = slot_images[known.image_id];
+        image.described_last = ++num_descriptions;
+        image.tick_accessed_last = scheduler.CurrentTick();
+        TouchImage(image);
+        return known.image_id;
+    }
+
+    std::construct_at(&desc, sharp, resource);
+    if (mip) {
+        desc.view_info.range.base.level += *mip;
+        desc.view_info.range.extent.levels = 1;
+    }
+    bool is_exact{};
+    const auto image_id = FindImage(desc, false, &is_exact);
+    if (is_exact) { // Others depend on more than the set of images.
+        known = {raw_sharp, traits, image_set_version, image_id, desc};
+    }
+    return image_id;
+}
+
+ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt, bool* is_exact) {
     const auto& info = desc.info;
 
     ASSERT(info.guest_address != 0);
@@ -576,6 +612,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         image_id = cache_id;
     }
 
+    const ImageId exact_id = image_id;
     if (image_id) {
         slot_images[image_id].described_last = ++num_descriptions;
     } else {
@@ -627,6 +664,10 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         image_id = slot_images.Insert(instance, runtime, slot_image_views, info);
         slot_images[image_id].described_last = ++num_descriptions;
         RegisterImage(image_id);
+    }
+
+    if (is_exact) {
+        *is_exact = image_id == exact_id;
     }
 
     Image& image = slot_images[image_id];
@@ -911,6 +952,7 @@ void TextureCache::RegisterImage(ImageId image_id) {
     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered),
                "Trying to register an already registered image");
     image.flags |= ImageFlagBits::Registered;
+    ++image_set_version;
     image.memory_usage_counter = &total_used_memory;
     total_used_memory += Common::AlignUp(image.SizeBytes(), 1024);
     image_lru_cache.Insert(image, gc_tick);
@@ -930,6 +972,7 @@ void TextureCache::UnregisterImage(ImageId image_id) {
     ASSERT_MSG(True(image.flags & ImageFlagBits::Registered),
                "Trying to unregister an already unregistered image");
     image.flags &= ~ImageFlagBits::Registered;
+    ++image_set_version;
     image.memory_usage_counter = nullptr;
     image_lru_cache.Free(image);
     total_used_memory -= Common::AlignUp(image.SizeBytes(), 1024);

@@ -1384,8 +1384,7 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
                     !memory->IsValidGpuMapping(entry.Address(), 0)) {
                     continue;
                 }
-                std::construct_at(&desc, entry, image_desc);
-                image_id = texture_cache.FindImage(desc);
+                image_id = texture_cache.FindTextureImage(entry, image_desc, {}, desc);
                 texture_cache.GetImage(image_id).binding.is_bound = 1u;
             }
             write_image_descriptor(image_idx, Shader::NUM_TABLE_IMAGES, false);
@@ -1416,18 +1415,15 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
 
         for (auto i = 0; i < num_bindings; i++) {
             auto& [image_id, desc] = image_bindings[num_images++];
-            std::construct_at(&desc, tsharp, image_desc);
-
+            std::optional<u32> mip;
             if (mip_fallback_mode == Shader::MipStorageFallbackMode::ConstantIndex) {
                 ASSERT(num_bindings == 1);
-                desc.view_info.range.base.level += image_desc.constant_mip_index;
-                desc.view_info.range.extent.levels = 1;
+                mip = image_desc.constant_mip_index;
             } else if (mip_fallback_mode == Shader::MipStorageFallbackMode::DynamicIndex) {
-                desc.view_info.range.base.level += i;
-                desc.view_info.range.extent.levels = 1;
+                mip = i;
             }
 
-            image_id = texture_cache.FindImage(desc);
+            image_id = texture_cache.FindTextureImage(tsharp, image_desc, mip, desc);
             auto* image = &texture_cache.GetImage(image_id);
             if (auto depth_image_id = texture_cache.GetAssociatedDepth(*image)) {
                 // If this image has an associated depth image, it's a stencil attachment.

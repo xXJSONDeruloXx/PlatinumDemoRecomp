@@ -137,7 +137,14 @@ public:
     void ProcessDownloadImages();
 
     /// Retrieves the image handle of the image with the provided attributes.
-    [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false);
+    [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false,
+                                    bool* is_exact = nullptr);
+
+    /// Makes the description of a texture of a shader and finds its image. Answers are remembered,
+    /// because most draws ask for what others have asked for before. With a mip only that is used.
+    [[nodiscard]] ImageId FindTextureImage(const AmdGpu::Image& sharp,
+                                           const Shader::ImageResource& resource,
+                                           std::optional<u32> mip, ImageDesc& desc);
 
     /// Of several images that hold the requested one as a level, keeps the one that is in use.
     void DropOutdatedParents(const ImageInfo& info, SmallVector<ImageId, 8>& image_ids);
@@ -421,6 +428,18 @@ private:
     absl::flat_hash_set<ImageId> download_images;
     u64 total_used_memory = 0;
     u64 num_descriptions = 0;
+
+    struct KnownTexture {
+        std::array<u64, 4> sharp;
+        u64 traits;
+        u64 image_set_version{};
+        ImageId image_id;
+        ImageDesc desc;
+    };
+    static_assert(sizeof(AmdGpu::Image) == sizeof(KnownTexture::sharp));
+    static constexpr size_t NumKnownTextures = 8192;
+    std::vector<KnownTexture> known_textures{NumKnownTextures};
+    u64 image_set_version = 1; ///< Changes when an image is added or removed.
     u64 trigger_gc_memory = 0;
     u64 pressure_gc_memory = 0;
     u64 critical_gc_memory = 0;
