@@ -38,6 +38,7 @@ struct Settings {
     int ray_traced_reflections = RaysHigh; ///< In water, and in what is wet or polished.
     int ray_traced_bounces = RaysHigh;     ///< Light that surfaces throw on others. Brings occlusion.
     int path_tracing = RaysOff;            ///< Takes the place of all four levels.
+    bool ray_reconstruction = true;        ///< DLSS takes the noise out, where it can.
 
     /// Rays for each pixel at a level.
     static constexpr int NumRays(int level) {

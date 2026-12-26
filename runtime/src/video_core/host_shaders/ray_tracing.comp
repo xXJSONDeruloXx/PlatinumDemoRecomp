@@ -24,6 +24,8 @@
 // The game's own lamps throw no shadows. LAMPS takes away the share of their light that something
 // is in the way of.
 //
+// GUIDES tells DLSS Ray Reconstruction what the surfaces are like.
+//
 // Some objects are on the screen but not in the shadow map. PLACE brings their positions from the
 // screen to the world, once, and then rays find them as well.
 
@@ -207,7 +209,10 @@ layout(set = 0, binding = 14) uniform texture2D game_image; // With the light of
 #elif defined(ADD)
 layout(set = 0, binding = 14) uniform texture2D game_image; // What the light is added to.
 #endif
-#if defined(LEARN) || defined(REFLECT) || defined(ADD) || defined(LAMPS)
+#if defined(GUIDES)
+layout(set = 0, binding = 24, rgba16f) uniform writeonly image2D normal_result;
+#endif
+#if defined(LEARN) || defined(REFLECT) || defined(ADD) || defined(LAMPS) || defined(GUIDES)
 layout(set = 0, binding = 20) uniform texture2D albedo_image; // And how open the surface is.
 layout(set = 0, binding = 21) uniform texture2D material_image;
 layout(set = 0, binding = 22) uniform texture2D before_image; // What there was before the pass.
@@ -228,7 +233,7 @@ layout(push_constant) uniform Place {
 #else
 layout(push_constant) uniform Step {
     int stride; // Between the pixels that SPATIAL looks at.
-    int is_last;
+    int is_last; // Or two when only the sun is wanted.
     float far;  // Unit of the distances in mask_image. Zero when that is a mask.
     int num_rays;
 };
@@ -255,6 +260,21 @@ vec3 Normal(ivec2 pixel) {
     }
     return normalize(vec3(n, z));
 }
+
+#if defined(LEARN) || defined(REFLECT) || defined(GUIDES)
+
+// What a surface throws back to all sides, and what it mirrors when seen from the front. The rules
+// of the game: a metal has no color of its own but in what it mirrors, and cloth isn't one.
+void ReadSurface(ivec2 pixel, out vec3 diffuse, out vec3 mirrored) {
+    const vec3 color = texelFetch(albedo_image, pixel, 0).rgb;
+    const vec4 material = texelFetch(material_image, pixel, 0);
+    const float metal = material.y <= 1.0 / 255.0 && material.z == 0.0 ? material.x : 0.0;
+    const float sheen = 0.16063 * material.w - (material.w > 0.5 ? 0.08063 : 0.0);
+    diffuse = color * (1.0 - metal);
+    mirrored = mix(vec3(sheen), color, metal);
+}
+
+#endif
 
 #if defined(HAS_RAYS)
 
@@ -755,13 +775,11 @@ void main() {
     // How open it is belongs to the color, because a part of its light stays in the cracks. So does
     // the sheen that every surface has, by the rules of the game. It takes the edge off the colors
     // that things throw on others.
-    const vec4 surface = texelFetch(albedo_image, pixel, 0);
-    const vec4 material = texelFetch(material_image, pixel, 0);
-    const float metal = material.y <= 1.0 / 255.0 && material.z == 0.0 ? material.x : 0.0;
-    const float mirrored = 0.16063 * material.w - (material.w > 0.5 ? 0.08063 : 0.0);
-    const vec3 sheen = mix(vec3(mirrored), surface.rgb, metal);
-    const vec3 albedo =
-        (surface.rgb * (1.0 - metal) * (1.0 - sheen) + sheen + 0.03 * (1.0 - sheen)) * surface.a;
+    vec3 diffuse;
+    vec3 sheen;
+    ReadSurface(pixel, diffuse, sheen);
+    const vec3 albedo = (diffuse * (1.0 - sheen) + sheen + 0.03 * (1.0 - sheen)) *
+                        texelFetch(albedo_image, pixel, 0).a;
     LearnHit(found, position, Albedo, albedo);
     if (hit_leaf) {
         mean_leaf_albedo = MixedMean(mean_leaf_albedo, albedo);
@@ -893,9 +911,9 @@ void main() {
     if (any(greaterThanEqual(pixel, result_size))) {
         return;
     }
-    const vec4 game = texelFetch(game_image, pixel, 0);
+    const vec2 place = (vec2(pixel) + 0.5) / vec2(result_size);
+    const vec4 game = texelFetch(game_image, ivec2(place * vec2(textureSize(game_image, 0))), 0);
     imageStore(result, pixel, game);
-const vec2 place = (vec2(pixel) + 0.5) / vec2(result_size);
     const ivec2 full = ivec2(place * vec2(size.xy));
     const float depth = texelFetch(depth_image, full, 0).x;
     if (depth == 1.0) {
@@ -1124,7 +1142,9 @@ void main() {
     }
     if (is_last != 0) {
         imageStore(sun_result, pixel, vec4(center.x));
-        imageStore(occlusion_result, pixel, vec4(center.y));
+        if (is_last == 1) {
+            imageStore(occlusion_result, pixel, vec4(center.y));
+        }
     } else {
         imageStore(result, pixel, center);
     }
@@ -1158,24 +1178,27 @@ void main() {
     }
     const vec3 before = texelFetch(before_image, pixel, 0).rgb;
     const vec3 bounced = imageLoad(bounce_source, pixel).rgb;
+    const vec3 shown = imageLoad(bounce_history, pixel).rgb; // It may still have its noise.
     const float depth = texelFetch(depth_image, pixel, 0).x;
     if (path.x != 0 && depth != 1.0) {
         const vec3 usual_lit = max(game.rgb - before, 0.0);
         vec3 lit = albedo.rgb * bounced * share;
+        vec3 shown_lit = albedo.rgb * shown * share;
         if (material.y <= 1.0 / 255.0 && material.z != 0.0) {
             // Cloth has rules of its own. Its light changes by as much as that around it has.
             const uint around = ReadCell(FindAmbient(WorldPosition(pixel, depth), Normal(pixel)));
             const vec3 usual = (around != 0u ? Unpack(around) : mean_ambient.rgb) * Light();
             lit = usual_lit / max(imageLoad(source, pixel).y, 0.1) *
                   min(bounced / max(usual, 1e-4), 4.0);
+            shown_lit = lit;
         }
         // Rooms are brighter than the light through their windows makes them. That is a part of how
-        // they were meant to look, so what the paths don't explain is added.
+        // they were meant to look, so what the paths don't explain is added. Noise would be too.
         const float missing =
             max(1.0 - dot(lit, vec3(1.0)) / max(dot(usual_lit, vec3(1.0)), 1e-6), 0.0);
-        imageStore(result, pixel, vec4(before + lit + usual_lit * missing, game.a));
+        imageStore(result, pixel, vec4(before + shown_lit + usual_lit * missing, game.a));
     } else if (path.w != 0) {
-        imageStore(result, pixel, vec4(game.rgb + albedo.rgb * bounced * share, game.a));
+        imageStore(result, pixel, vec4(game.rgb + albedo.rgb * shown * share, game.a));
     } else {
         imageStore(result, pixel, game);
     }
@@ -1198,6 +1221,52 @@ void main() {
     mean_ambient = MixedMean(mean_ambient, ambient);
 }
 
+#elif defined(GUIDES)
+
+// The share of the light from all around that a rough mirror throws to the eye. From chapter 32 of
+// Ray Tracing Gems, as Ray Reconstruction expects it.
+vec3 MirroredShare(vec3 mirrored, float alpha, float straight) {
+    const vec4 x = vec4(1.0, straight, straight * straight, straight * straight * straight);
+    const vec4 y = vec4(1.0, alpha, alpha * alpha, alpha * alpha * alpha);
+    const float added =
+        dot(vec2(dot(vec2(0.99044, -1.28514), x.xy), dot(vec2(1.29678, -0.755907), x.xy)), y.xy) /
+        dot(vec3(dot(vec3(1.0, 2.92338, 59.4188), x.xyw),
+                 dot(vec3(20.3225, -27.0302, 222.592), x.xyw),
+                 dot(vec3(121.563, 626.13, 316.627), x.xyw)),
+            y.xyw);
+    const float scale =
+        dot(vec2(dot(vec2(0.0365463, 3.32707), x.xy), dot(vec2(9.0632, -9.04756), x.xy)), y.xy) /
+        dot(vec3(dot(vec3(1.0, 3.59685, -1.36772), x.xzw),
+                 dot(vec3(9.04401, -16.3174, 9.22949), x.xzw),
+                 dot(vec3(5.56589, 19.7886, -20.2123), x.xzw)),
+            y.xyw);
+    return mirrored * max(scale, 0.0) + max(added, 0.0) * clamp(mirrored.g * 50.0, 0.0, 1.0);
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, size.xy))) {
+        return;
+    }
+    const float depth = texelFetch(depth_image, pixel, 0).x;
+    if (depth == 1.0) {
+        imageStore(result, pixel, vec4(0.5));
+        imageStore(bounce_result, pixel, vec4(0.5));
+        imageStore(normal_result, pixel, vec4(-view_depth.xyz, 1.0));
+        return;
+    }
+    vec3 diffuse;
+    vec3 mirrored;
+    ReadSurface(pixel, diffuse, mirrored);
+    const vec3 normal = Normal(pixel);
+    const float roughness = texelFetch(normal_image, pixel, 0).w;
+    const vec3 view = normalize(eye.xyz - WorldPosition(pixel, depth));
+    imageStore(result, pixel, vec4(diffuse, 1.0));
+    imageStore(bounce_result, pixel,
+               vec4(MirroredShare(mirrored, roughness * roughness, abs(dot(normal, view))), 1.0));
+    imageStore(normal_result, pixel, vec4(normal, roughness));
+}
+
 #elif defined(LAMPS)
 
 void main() {
@@ -1207,7 +1276,7 @@ void main() {
     }
     const vec4 before = texelFetch(before_image, pixel, 0);
     const vec4 lit = texelFetch(game_image, pixel, 0);
-    imageStore(result, pixel, mix(before, lit, imageLoad(bounce_source, pixel).a));
+    imageStore(result, pixel, mix(before, lit, imageLoad(bounce_history, pixel).a));
 }
 
 #endif

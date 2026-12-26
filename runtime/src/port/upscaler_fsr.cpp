@@ -73,7 +73,7 @@ public:
         return create && destroy && dispatch;
     }
 
-    bool Resize(vk::CommandBuffer, vk::Extent2D render, vk::Extent2D output) override {
+    bool Resize(vk::CommandBuffer, vk::Extent2D render, vk::Extent2D output, bool) override {
         Release();
         ffxCreateBackendVKDesc backend{};
         backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;

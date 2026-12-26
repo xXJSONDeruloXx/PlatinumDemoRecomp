@@ -29,6 +29,13 @@ struct UpscalerImage {
     vk::Extent2D size;
 };
 
+/// What the surfaces are made of, for an upscaler that also takes the noise out of traced light.
+struct UpscalerGuides {
+    UpscalerImage diffuse_albedo;
+    UpscalerImage specular_albedo;
+    UpscalerImage normal_roughness;
+};
+
 struct UpscalerFrame {
     UpscalerImage color;
     UpscalerImage depth;
@@ -41,6 +48,8 @@ struct UpscalerFrame {
     float near_plane;
     float far_plane;
     bool reset; ///< Nothing of the previous frames can be used.
+    /// With these the color is linear, has no upper limit, and is full of noise.
+    const UpscalerGuides* guides;
 };
 
 /// One library that upscales.
@@ -48,8 +57,14 @@ class UpscalerBackend {
 public:
     virtual ~UpscalerBackend() = default;
 
-    /// Prepares for these sizes. The GPU is idle at this point.
-    virtual bool Resize(vk::CommandBuffer cmdbuf, vk::Extent2D render, vk::Extent2D output) = 0;
+    /// Whether it knows what to do with guides.
+    virtual bool CanReconstruct() const {
+        return false;
+    }
+
+    /// Prepares for these sizes, and for frames with guides. The GPU is idle at this point.
+    virtual bool Resize(vk::CommandBuffer cmdbuf, vk::Extent2D render, vk::Extent2D output,
+                        bool reconstructs) = 0;
 
     /// Records the work for a frame.
     virtual bool Evaluate(vk::CommandBuffer cmdbuf, const UpscalerFrame& frame) = 0;
@@ -61,6 +76,11 @@ std::unique_ptr<UpscalerBackend> CreateDlss(const Vulkan::Instance& instance);
 
 /// True when the graphics card can do DLSS, but its library is missing.
 bool IsDlssMissing();
+
+/// The same for Ray Reconstruction, when DLSS itself is in use.
+bool IsReconstructionMissing();
+/// True when DLSS is in use and has Ray Reconstruction.
+bool HasReconstruction();
 
 /// The device extensions DLSS needs on top of those of the runtime.
 std::span<const char* const> DlssDeviceExtensions();
@@ -91,6 +111,13 @@ public:
     void KeepInputs(vk::ImageView depth, vk::ImageView velocity, vk::Extent2D size,
                     std::span<const float, 52> constants);
 
+    /// Whether DLSS wants to take the noise out of traced light by itself.
+    bool Reconstructs() const;
+
+    /// Keeps the diffuse and the specular color of the surfaces, and their normals with the
+    /// roughness. Without them a frame is upscaled as usual. They are in the general layout.
+    void KeepGuides(const std::array<vk::Image, 3>& images, vk::Extent2D size);
+
     /// Upscales the finished scene, which `view_format` is read as. Returns nothing when there are
     /// no inputs for this frame.
     vk::ImageView Upscale(const UpscalerImage& scene, vk::Format view_format,
@@ -117,6 +144,7 @@ private:
     void Reserve(OwnImage& image, vk::Format format, vk::Extent2D size, const char* name);
     void Barrier(vk::ImageLayout from, vk::ImageLayout to, std::span<const vk::Image> images);
     void Copy(vk::Image from, vk::Image to, vk::Extent2D size);
+    void ConvertColor(vk::ImageView from, vk::ImageView to, vk::Extent2D size, bool is_back);
 
     const Vulkan::Instance& instance;
     Vulkan::Scheduler& scheduler;
@@ -124,11 +152,15 @@ private:
     int choice{-1}; ///< The setting the backend was made for.
     int dlss_version{};
     std::unique_ptr<UpscalerBackend> backend;
-    bool ready{}; ///< The backend is set up for the current sizes.
+    bool ready{};        ///< The backend is set up for the current sizes.
+    bool reconstructs{}; ///< And for guides.
 
     vk::UniqueDescriptorSetLayout inputs_set_layout;
     vk::UniquePipelineLayout inputs_layout;
     vk::UniquePipeline inputs_pipeline;
+    vk::UniqueDescriptorSetLayout color_set_layout;
+    vk::UniquePipelineLayout color_layout;
+    vk::UniquePipeline color_pipeline;
     vk::UniqueDescriptorSetLayout scene_set_layout;
     vk::UniquePipelineLayout scene_layout;
     vk::UniquePipeline scene_pipeline;
@@ -140,6 +172,9 @@ private:
     OwnImage motion;
     OwnImage depth;
     OwnImage output;
+    OwnImage linear_color;
+    OwnImage linear_output;
+    std::array<OwnImage, 3> guides;
     std::vector<OwnImage> outgrown;
 
     OwnImage enlarged; ///< The result when the scene is larger than the output of the game.
@@ -148,6 +183,8 @@ private:
     vk::Extent2D last_output_size{};
 
     bool has_inputs{};
+    bool has_guides{};
+    bool had_guides{};
     bool reset{true};
     std::array<float, 2> jitter{};
     float near_plane{};

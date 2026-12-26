@@ -31,24 +31,32 @@ void Log(const char* message) {
     LOG_INFO(Render_Vulkan, "{}", text);
 }
 
+std::atomic_bool is_missing{};
+std::atomic_bool is_reconstruction_missing{};
+std::atomic_bool has_reconstruction{};
+
 class Dlss final : public UpscalerBackend {
 public:
     explicit Dlss(Library library_) : library{std::move(library_)} {
         version = library.Get<PFN_DlssBridgeVersion>("DlssBridgeVersion");
         start = library.Get<PFN_DlssBridgeStart>("DlssBridgeStart");
+        can_reconstruct =
+            library.Get<PFN_DlssBridgeCanReconstruct>("DlssBridgeCanReconstruct");
         resize = library.Get<PFN_DlssBridgeResize>("DlssBridgeResize");
         evaluate = library.Get<PFN_DlssBridgeEvaluate>("DlssBridgeEvaluate");
         stop = library.Get<PFN_DlssBridgeStop>("DlssBridgeStop");
     }
 
     ~Dlss() override {
+        is_reconstruction_missing = false;
+        has_reconstruction = false;
         if (started) {
             stop();
         }
     }
 
     bool Start(const Vulkan::Instance& instance, const std::filesystem::path& folder) {
-        if (!version || !start || !resize || !evaluate || !stop ||
+        if (!version || !start || !can_reconstruct || !resize || !evaluate || !stop ||
             version() != DLSS_BRIDGE_VERSION) {
             LOG_ERROR(Render_Vulkan, "dlss_bridge.dll belongs to another version");
             return false;
@@ -56,6 +64,8 @@ public:
         const auto logs = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
         const auto library_folder = folder.wstring();
         const auto data_folder = logs.wstring();
+        const auto other_folder = DlssFiles::Find(DlssFiles::Library::RayReconstruction);
+        const auto reconstruction_folder = other_folder ? other_folder->wstring() : std::wstring{};
         const DlssBridgeDevice device{
             .instance = instance.GetInstance(),
             .physical_device = instance.GetPhysicalDevice(),
@@ -63,6 +73,7 @@ public:
             .get_instance_proc_addr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr,
             .get_device_proc_addr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr,
             .library_folder = library_folder.c_str(),
+            .reconstruction_folder = other_folder ? reconstruction_folder.c_str() : nullptr,
             .data_folder = data_folder.c_str(),
             .log = Log,
         };
@@ -71,11 +82,23 @@ public:
             LOG_WARNING(Render_Vulkan, "DLSS is not available, error {:#x}", error);
         }
         started = error == 0;
+        if (started && other_folder) {
+            const u32 reason = can_reconstruct();
+            has_reconstruction = reason == 0;
+            LOG_INFO(Render_Vulkan, "Ray Reconstruction: {:#x}", reason);
+        }
+        is_reconstruction_missing = started && !other_folder;
         return started;
     }
 
-    bool Resize(vk::CommandBuffer cmdbuf, vk::Extent2D render, vk::Extent2D output) override {
-        const u32 error = resize(cmdbuf, render.width, render.height, output.width, output.height);
+    bool CanReconstruct() const override {
+        return has_reconstruction;
+    }
+
+    bool Resize(vk::CommandBuffer cmdbuf, vk::Extent2D render, vk::Extent2D output,
+                bool reconstructs) override {
+        const u32 error = resize(cmdbuf, render.width, render.height, output.width, output.height,
+                                 reconstructs);
         if (error) {
             LOG_ERROR(Render_Vulkan, "DLSS cannot start, error {:#x}", error);
         }
@@ -83,6 +106,14 @@ public:
     }
 
     bool Evaluate(vk::CommandBuffer cmdbuf, const UpscalerFrame& frame) override {
+        DlssBridgeGuides guides;
+        if (frame.guides) {
+            guides = {
+                .diffuse_albedo = Image(frame.guides->diffuse_albedo),
+                .specular_albedo = Image(frame.guides->specular_albedo),
+                .normal_roughness = Image(frame.guides->normal_roughness),
+            };
+        }
         const DlssBridgeFrame values{
             .color = Image(frame.color),
             .depth = Image(frame.depth),
@@ -94,6 +125,7 @@ public:
             .jitter_y = frame.jitter[1],
             .milliseconds = frame.seconds * 1000.0f,
             .reset = frame.reset,
+            .guides = frame.guides ? &guides : nullptr,
         };
         const u32 error = evaluate(cmdbuf, &values);
         if (error && error != last_error) {
@@ -107,6 +139,7 @@ private:
     Library library;
     PFN_DlssBridgeVersion version{};
     PFN_DlssBridgeStart start{};
+    PFN_DlssBridgeCanReconstruct can_reconstruct{};
     PFN_DlssBridgeResize resize{};
     PFN_DlssBridgeEvaluate evaluate{};
     PFN_DlssBridgeStop stop{};
@@ -114,12 +147,18 @@ private:
     u32 last_error{};
 };
 
-std::atomic_bool is_missing{};
-
 } // namespace
 
 bool IsDlssMissing() {
     return is_missing;
+}
+
+bool IsReconstructionMissing() {
+    return is_reconstruction_missing;
+}
+
+bool HasReconstruction() {
+    return has_reconstruction;
 }
 
 std::span<const char* const> DlssDeviceExtensions() {
@@ -136,7 +175,7 @@ std::unique_ptr<UpscalerBackend> CreateDlss(const Vulkan::Instance& instance) {
         LOG_INFO(Render_Vulkan, "DLSS is missing: there is no dlss_bridge.dll");
         return nullptr;
     }
-    const auto folder = DlssFiles::Find();
+    const auto folder = DlssFiles::Find(DlssFiles::Library::SuperResolution);
     is_missing = !folder;
     if (!folder) {
         LOG_INFO(Render_Vulkan, "DLSS is missing: there is no nvngx_dlss.dll");

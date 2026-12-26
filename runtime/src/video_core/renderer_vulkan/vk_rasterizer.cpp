@@ -534,6 +534,9 @@ bool Rasterizer::ApplyUpscaler(const GraphicsPipeline* pipeline) {
         scheduler.BeginRendering(state);
         upscaler.DrawScene(view(color), scene_size);
         upscaler.KeepInputs(view(depth), view(velocity), scene_size, constants);
+        if (const auto guides = ray_tracer.Guides()) {
+            upscaler.KeepGuides(*guides, ray_tracer.Size());
+        }
         ResetBindings(false);
         return true;
     }
@@ -737,7 +740,7 @@ bool Rasterizer::ApplyRayTracer(const GraphicsPipeline* pipeline) {
         velocity = info(1);
         normals = info(3);
         read(*fragment, world_to_view);
-        ray_tracer.StartPicture();
+        ray_tracer.StartPicture(upscaler.Reconstructs());
         return false;
     }
 
@@ -885,6 +888,17 @@ void Rasterizer::ApplyTracedReflections(const GraphicsPipeline* pipeline,
                                         const RenderState& state) {
     using Port::RayTracer;
     const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    if (fragment && fragment->pgm_hash == RayTracer::ReflectionUpsamplePass &&
+        cb_descs[0].image_id) {
+        const auto& target = texture_cache.GetImage(cb_descs[0].image_id);
+        const vk::Extent2D target_size{target.info.size.width, target.info.size.height};
+        const auto large = ray_tracer.LargeReflections();
+        if (large && target_size == ray_tracer.Size()) {
+            scheduler.EndRendering();
+            ReplaceTarget(large);
+        }
+        return;
+    }
     if (!fragment ||
         (fragment->pgm_hash != RayTracer::ReflectionPass &&
          fragment->pgm_hash != RayTracer::WaterReflectionPass) ||
@@ -929,7 +943,7 @@ void Rasterizer::ApplyTracedReflections(const GraphicsPipeline* pipeline,
             .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
         },
         .mask = info(is_water ? 2 : 0),
-        .size = target_size,
+        .size = ray_tracer.IsNoisy() && !is_water ? ray_tracer.Size() : target_size,
         .far_distance = far_distance,
     });
     if (traced) {

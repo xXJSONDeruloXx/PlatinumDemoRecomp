@@ -20,4 +20,5 @@ set_target_properties(dlss_bridge PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_B
 add_custom_command(TARGET dlss_bridge POST_BUILD
                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
                            "${DLSS_SDK}/lib/Windows_x86_64/rel/nvngx_dlss.dll"
+                           "${DLSS_SDK}/lib/Windows_x86_64/rel/nvngx_dlssd.dll"
                            "$<TARGET_FILE_DIR:dlss_bridge>")

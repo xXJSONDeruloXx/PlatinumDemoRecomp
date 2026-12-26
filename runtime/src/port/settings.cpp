@@ -31,6 +31,7 @@ void VisitAll(Self& self, Visitor&& visit) {
     visit("ray_traced_reflections", self.ray_traced_reflections);
     visit("ray_traced_bounces", self.ray_traced_bounces);
     visit("path_tracing", self.path_tracing);
+    visit("ray_reconstruction", self.ray_reconstruction);
     visit("fullscreen", self.fullscreen);
     visit("vsync", self.vsync);
     visit("fps_limit", self.fps_limit);

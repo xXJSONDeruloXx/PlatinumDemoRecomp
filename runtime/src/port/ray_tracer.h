@@ -58,6 +58,7 @@ public:
     static constexpr u64 OcclusionUpsamplePass = 0xa9c6d929; ///< Writes the final occlusion.
     static constexpr u64 SunShadowPass = 0x84511486;        ///< Writes the shadow on the screen.
     static constexpr u64 ReflectionPass = 0x1ba00ded;       ///< On what is wet or polished.
+    static constexpr u64 ReflectionUpsamplePass = 0xc7f21fea; ///< Makes them as large as the scene.
     static constexpr u64 WaterReflectionPass = 0x923701f1;
     static constexpr u64 AmbientPass = 0x672ccef4; ///< Light of the surroundings, from probes.
     static constexpr u64 SunPass = 0xa56a2760;     ///< Light of the sun.
@@ -146,7 +147,10 @@ public:
     void DropShadowMap();
 
     /// Has to come before the first pass of a picture that uses the results.
-    void StartPicture() {
+    void StartPicture(bool stays_noisy) {
+        is_noisy = stays_noisy;
+        has_guides = false;
+        has_large_reflections = false;
         has_scene = false;
         has_surface = false;
         glow_picture.is_new = false;
@@ -186,6 +190,12 @@ public:
     /// of Trace. Returns the result in the general layout, or nothing when there is none.
     vk::Image Reflect(const ReflectionImages& images);
 
+    /// In a noisy picture the reflections are as large as the scene at once, and take the place of
+    /// what the game makes of the small ones.
+    vk::Image LargeReflections() const {
+        return has_large_reflections ? reflections[0].image.image : vk::Image{};
+    }
+
     /// Has to come before a pass that adds light to the picture.
     void KeepPicture(vk::Image picture, vk::Extent2D size, vk::Format format);
 
@@ -200,6 +210,17 @@ public:
     /// and the others come one after the other, the latter in time for the next frame.
     void SetLamps(std::span<const float> values, bool are_spots,
                   const std::array<float, 16>& to_view);
+
+    /// Whether something else takes the noise out of this picture.
+    bool IsNoisy() const {
+        return is_noisy;
+    }
+    /// What the surfaces in this picture are like, for Upscaler::KeepGuides. Nothing when nobody
+    /// needs it.
+    std::optional<std::array<vk::Image, 3>> Guides() const;
+    vk::Extent2D Size() const {
+        return size;
+    }
 
     /// The results. They are in the general layout.
     vk::Image SunImage() const {
@@ -299,6 +320,7 @@ private:
     void CreatePipelines();
     void CreateImage(OwnImage& own, vk::Extent2D size, vk::Format format, const char* name);
     void CreateImages(vk::Extent2D size, bool has_bounces);
+    void MakeGuides();
     void AddTo(vk::Pipeline pipeline, std::span<const vk::WriteDescriptorSet> writes);
     u32 FindColors(u64 mesh, u32 num_triangles);
     void StartCascade(u32 cascade);
@@ -376,11 +398,19 @@ private:
     vk::UniquePipeline add_pipeline;
     vk::UniquePipeline lamps_pipeline;
     vk::UniquePipeline place_pipeline;
+    vk::UniquePipeline guides_pipeline;
 
     vk::Extent2D size{};
     bool has_bounces{};
     std::array<Signal, 2> history;
     std::array<Signal, 2> work;
+    Signal raw; ///< With its noise. Only there when something else takes that out.
+    bool has_raw{};
+    std::array<OwnImage, 3> guides;
+    vk::Extent2D guides_size{};
+    bool is_noisy{};
+    bool has_guides{};
+    bool has_large_reflections{};
     OwnImage lit_image; ///< With the bounced light, or without that of hidden lamps.
 
     struct KeptPicture {

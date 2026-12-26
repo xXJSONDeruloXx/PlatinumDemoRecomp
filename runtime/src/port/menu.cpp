@@ -547,7 +547,11 @@ private:
                {"Automatic", "NVIDIA DLSS", "AMD FSR", "Game's own"},
                "What smooths edges and fills in detail below 100 % render scale. Automatic takes "
                "DLSS where it works and FSR elsewhere.");
-        DrawDlssDownload();
+        const bool wants_dlss = settings.upscaler == Settings::UpscalerAuto ||
+                                settings.upscaler == Settings::UpscalerDlss;
+        DrawDlssDownload(IsDlssMissing() && wants_dlss, "Get DLSS from NVIDIA...",
+                         "Your graphics card can use it, but its license doesn't allow this program "
+                         "to bring it along. Until then FSR is used.");
 
         Toggle("Ray tracing", settings.ray_tracing,
                "Traces light in place of the game's own tricks. Needs a graphics card with ray "
@@ -558,6 +562,15 @@ private:
                    "Follows light all the way: from the sun, the sky and the lamps, off one thing "
                    "onto the next. Takes the place of the settings below. Higher levels follow it "
                    "for longer. For very fast graphics cards.");
+        }
+        if (settings.ray_tracing && HasReconstruction()) {
+            Toggle("DLSS Ray Reconstruction", settings.ray_reconstruction,
+                   "Lets DLSS take the noise out of traced light. Reflections and shadows get "
+                   "sharper and follow faster.");
+        } else if (settings.ray_tracing) {
+            DrawDlssDownload(IsReconstructionMissing(), "Get DLSS Ray Reconstruction...",
+                             "Shows traced light sharper and with less noise. It is one more file "
+                             "from NVIDIA.");
         }
         if (settings.ray_tracing && settings.path_tracing == Settings::RaysOff) {
             Choice("Traced shadows", settings.ray_traced_shadows, ray_levels,
@@ -584,10 +597,8 @@ private:
     }
 
     /// DLSS can't come with the port, so the player can get it from here.
-    void DrawDlssDownload() {
-        const int upscaler = GetSettings().upscaler;
-        if (!IsDlssMissing() ||
-            (upscaler != Settings::UpscalerAuto && upscaler != Settings::UpscalerDlss)) {
+    void DrawDlssDownload(bool is_missing, const char* label, const char* hint) {
+        if (!is_missing) {
             return;
         }
         if (DlssFiles::GetState() == DlssFiles::State::Downloading) {
@@ -598,10 +609,7 @@ private:
             Note(Warning, fmt::format("DLSS was not downloaded. {}", DlssFiles::Problem()));
         }
         if (!shows_dlss_license) {
-            shows_dlss_license =
-                Button("Get DLSS from NVIDIA...",
-                       "Your graphics card can use it, but its license doesn't allow this program "
-                       "to bring it along. Until then FSR is used.");
+            shows_dlss_license = Button(label, hint);
             return;
         }
         Note(Dim, "DLSS is made by NVIDIA and has a license of its own.");
@@ -609,8 +617,10 @@ private:
             SDL_RunOnMainThread([](void*) { SDL_OpenURL(DlssFiles::LicenseUrl); }, nullptr, false);
         }
         if (Button("Accept the license and download",
-                   "Downloads one file from NVIDIA's page on github.com, about 59 MB. It is used "
-                   "at once.")) {
+                   fmt::format("Downloads what is missing from NVIDIA's page on github.com, about "
+                               "{} MB. It is used at once.",
+                               (DlssFiles::MissingSize() + 500'000) / 1'000'000)
+                       .c_str())) {
             shows_dlss_license = false;
             DlssFiles::Download();
         }

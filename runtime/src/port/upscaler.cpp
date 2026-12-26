@@ -11,6 +11,7 @@
 #include "port/upscaler.h"
 #include "video_core/host_shaders/copy_color_frag.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
+#include "video_core/host_shaders/reconstruct_color_comp.h"
 #include "video_core/host_shaders/upscale_inputs_comp.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -29,6 +30,12 @@ constexpr vk::ImageSubresourceRange WholeImage{
     .aspectMask = vk::ImageAspectFlagBits::eColor,
     .levelCount = 1,
     .layerCount = 1,
+};
+
+struct ColorConstants {
+    s32 width;
+    s32 height;
+    s32 is_back;
 };
 
 struct InputConstants {
@@ -111,6 +118,11 @@ bool Upscaler::IsEnabled() {
     return backend != nullptr;
 }
 
+bool Upscaler::Reconstructs() const {
+    return backend && backend->CanReconstruct() && GetSettings().ray_reconstruction &&
+           GetSettings().ray_tracing;
+}
+
 void Upscaler::CreatePipelines() {
     const auto device = instance.GetDevice();
 
@@ -151,6 +163,48 @@ void Upscaler::CreatePipelines() {
                                                    .layout = *inputs_layout,
                                                }));
     device.destroyShaderModule(compute);
+
+    const std::array color_bindings{
+        vk::DescriptorSetLayoutBinding{
+            .binding = 0,
+            .descriptorType = vk::DescriptorType::eSampledImage,
+            .descriptorCount = 1,
+            .stageFlags = vk::ShaderStageFlagBits::eCompute,
+        },
+        vk::DescriptorSetLayoutBinding{
+            .binding = 1,
+            .descriptorType = vk::DescriptorType::eStorageImage,
+            .descriptorCount = 1,
+            .stageFlags = vk::ShaderStageFlagBits::eCompute,
+        },
+    };
+    color_set_layout =
+        Check<"create upscaler color set layout">(device.createDescriptorSetLayoutUnique({
+            .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptor,
+            .bindingCount = static_cast<u32>(color_bindings.size()),
+            .pBindings = color_bindings.data(),
+        }));
+    const vk::PushConstantRange color_constants{
+        .stageFlags = vk::ShaderStageFlagBits::eCompute,
+        .size = sizeof(ColorConstants),
+    };
+    color_layout = Check<"create upscaler color layout">(device.createPipelineLayoutUnique({
+        .setLayoutCount = 1,
+        .pSetLayouts = &*color_set_layout,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &color_constants,
+    }));
+    const auto convert = Vulkan::CompileSPV(RECONSTRUCT_COLOR_COMP, device);
+    color_pipeline = Check<"create upscaler color pipeline">(
+        device.createComputePipelineUnique({}, {
+                                                   .stage{
+                                                       .stage = vk::ShaderStageFlagBits::eCompute,
+                                                       .module = convert,
+                                                       .pName = "main",
+                                                   },
+                                                   .layout = *color_layout,
+                                               }));
+    device.destroyShaderModule(convert);
 
     const vk::DescriptorSetLayoutBinding scene_binding{
         .binding = 0,
@@ -340,6 +394,44 @@ void Upscaler::Barrier(vk::ImageLayout from, vk::ImageLayout to,
     });
 }
 
+/// The images are in the layouts for reading in shaders and for everything.
+void Upscaler::ConvertColor(vk::ImageView from, vk::ImageView to, vk::Extent2D size,
+                            bool is_back) {
+    const vk::DescriptorImageInfo in{
+        .imageView = from,
+        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+    };
+    const vk::DescriptorImageInfo out{
+        .imageView = to,
+        .imageLayout = vk::ImageLayout::eGeneral,
+    };
+    const std::array writes{
+        vk::WriteDescriptorSet{
+            .dstBinding = 0,
+            .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eSampledImage,
+            .pImageInfo = &in,
+        },
+        vk::WriteDescriptorSet{
+            .dstBinding = 1,
+            .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageImage,
+            .pImageInfo = &out,
+        },
+    };
+    const ColorConstants values{
+        .width = static_cast<s32>(size.width),
+        .height = static_cast<s32>(size.height),
+        .is_back = is_back,
+    };
+    const auto cmdbuf = scheduler.CommandBuffer();
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *color_pipeline);
+    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *color_layout, 0, writes);
+    cmdbuf.pushConstants(*color_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(values),
+                         &values);
+    cmdbuf.dispatch((size.width + 7) / 8, (size.height + 7) / 8, 1);
+}
+
 void Upscaler::DrawScene(vk::ImageView color, vk::Extent2D size) {
     const auto cmdbuf = scheduler.CommandBuffer();
     const vk::DescriptorImageInfo image{
@@ -427,6 +519,29 @@ void Upscaler::KeepInputs(vk::ImageView depth_view, vk::ImageView velocity_view,
 
     Barrier(vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal, images);
     has_inputs = true;
+    has_guides = false;
+}
+
+void Upscaler::KeepGuides(const std::array<vk::Image, 3>& images, vk::Extent2D size) {
+    if (!has_inputs || !Reconstructs() || size != render_size) {
+        return;
+    }
+    constexpr std::array names{"Diffuse color guide", "Specular color guide", "Normal guide"};
+    std::array<vk::Image, 3> copies;
+    for (std::size_t i = 0; i < guides.size(); ++i) {
+        Reserve(guides[i], vk::Format::eR16G16B16A16Sfloat, size, names[i]);
+        copies[i] = guides[i].image.image;
+    }
+    using Layout = vk::ImageLayout;
+    scheduler.EndRendering();
+    Barrier(Layout::eGeneral, Layout::eTransferSrcOptimal, images);
+    Barrier(Layout::eUndefined, Layout::eTransferDstOptimal, copies);
+    for (std::size_t i = 0; i < guides.size(); ++i) {
+        Copy(images[i], copies[i], size);
+    }
+    Barrier(Layout::eTransferSrcOptimal, Layout::eGeneral, images);
+    Barrier(Layout::eTransferDstOptimal, Layout::eShaderReadOnlyOptimal, copies);
+    has_guides = true;
 }
 
 vk::ImageView Upscaler::Upscale(const UpscalerImage& scene, vk::Format view_format,
@@ -453,11 +568,15 @@ vk::ImageView Upscaler::Upscale(const UpscalerImage& scene, vk::Format view_form
         LOG_INFO(Render_Vulkan, "The scene is in a {} image and read as {}",
                  vk::to_string(scene.format), vk::to_string(view_format));
     }
+    if (reconstructs != Reconstructs()) {
+        reconstructs = !reconstructs;
+        ready = false;
+    }
     if (!ready || last_output_size != output_size) {
         last_output_size = output_size;
         scheduler.Finish();
         reset = true;
-        ready = backend->Resize(scheduler.CommandBuffer(), render_size, output_size);
+        ready = backend->Resize(scheduler.CommandBuffer(), render_size, output_size, reconstructs);
         if (!ready) {
             LOG_ERROR(Render_Vulkan, "The upscaler does not work from {}x{} to {}x{}",
                       render_size.width, render_size.height, output_size.width, output_size.height);
@@ -487,12 +606,32 @@ vk::ImageView Upscaler::Upscale(const UpscalerImage& scene, vk::Format view_form
 
     const std::array images{output.image.image};
     Barrier(Layout::eUndefined, Layout::eGeneral, images);
+    const bool uses_guides = has_guides && reconstructs;
+    reset |= uses_guides != had_guides; // Each has a memory of its own.
+    had_guides = uses_guides;
+    std::array<vk::Image, 1> linear_colors;
+    std::array<vk::Image, 1> linear_outputs;
+    if (uses_guides) {
+        Reserve(linear_color, SceneFormat, render_size, "Upscaler linear color");
+        Reserve(linear_output, SceneFormat, output_size, "Upscaler linear output");
+        linear_colors = {linear_color.image.image};
+        linear_outputs = {linear_output.image.image};
+        Barrier(Layout::eUndefined, Layout::eGeneral, linear_colors);
+        Barrier(Layout::eUndefined, Layout::eGeneral, linear_outputs);
+        ConvertColor(*color.view, *linear_color.view, render_size, false);
+        Barrier(Layout::eGeneral, Layout::eShaderReadOnlyOptimal, linear_colors);
+    }
+    const UpscalerGuides frame_guides{
+        .diffuse_albedo = guides[0],
+        .specular_albedo = guides[1],
+        .normal_roughness = guides[2],
+    };
     const bool done = backend->Evaluate(scheduler.CommandBuffer(),
                                         {
-                                            .color = color,
+                                            .color = uses_guides ? linear_color : color,
                                             .depth = depth,
                                             .motion = motion,
-                                            .output = output,
+                                            .output = uses_guides ? linear_output : output,
                                             .render_size = render_size,
                                             .output_size = output_size,
                                             .jitter = jitter,
@@ -500,7 +639,12 @@ vk::ImageView Upscaler::Upscale(const UpscalerImage& scene, vk::Format view_form
                                             .near_plane = near_plane,
                                             .far_plane = far_plane,
                                             .reset = reset,
+                                            .guides = uses_guides ? &frame_guides : nullptr,
                                         });
+    if (uses_guides) {
+        Barrier(Layout::eGeneral, Layout::eShaderReadOnlyOptimal, linear_outputs);
+        ConvertColor(*linear_output.view, *output.view, output_size, true);
+    }
     if (is_part) {
         // The game stretches whatever it gets over the whole screen, so it gets the part alone.
         const std::array parts{enlarged.image.image};

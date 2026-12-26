@@ -5,11 +5,16 @@
 #include <filesystem>
 #include <optional>
 
-/// NVIDIA's license doesn't let this project hand out the library behind DLSS, so the player gets
-/// it from NVIDIA.
+/// NVIDIA's license doesn't let this project hand out the libraries behind DLSS, so the player gets
+/// them from NVIDIA.
 namespace Port::DlssFiles {
 
 constexpr const char* LicenseUrl = "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt";
+
+enum class Library {
+    SuperResolution,   ///< nvngx_dlss.dll
+    RayReconstruction, ///< nvngx_dlssd.dll
+};
 
 enum class State {
     Idle,
@@ -21,10 +26,13 @@ enum class State {
 /// Uses this file, which a launcher has downloaded.
 void Use(const std::filesystem::path& file);
 
-/// The folder that holds nvngx_dlss.dll, or nothing.
-std::optional<std::filesystem::path> Find();
+/// The folder that holds a library, or nothing.
+std::optional<std::filesystem::path> Find(Library library);
 
-/// Downloads it in the background. Only after the player has accepted NVIDIA's license.
+/// How many bytes those that aren't there have.
+std::size_t MissingSize();
+
+/// Downloads them in the background. Only after the player has accepted NVIDIA's license.
 void Download();
 
 State GetState();
@@ -33,10 +41,10 @@ float Progress();
 /// Why it failed.
 const char* Problem();
 
-/// Goes up when the library has arrived.
+/// Goes up when the libraries have arrived.
 int Version();
 
-/// Downloads it for a launcher's setup step, which reads the progress that is printed.
+/// Downloads them for a launcher's setup step, which reads the progress that is printed.
 int DownloadAndReport();
 
 } // namespace Port::DlssFiles

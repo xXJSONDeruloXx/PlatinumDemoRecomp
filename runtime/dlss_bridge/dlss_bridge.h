@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 
-/* A C interface to DLSS Super Resolution on Vulkan. The bridge is a library of its own, so that the
+/* A C interface to DLSS Super Resolution and Ray Reconstruction on Vulkan. The bridge is a library of its own, so that the
  * game port neither contains nor needs any code of NVIDIA. */
 
 #pragma once
@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define DLSS_BRIDGE_VERSION 2
+#define DLSS_BRIDGE_VERSION 3
 
 typedef struct DlssBridgeDevice {
     VkInstance instance;
@@ -21,6 +21,7 @@ typedef struct DlssBridgeDevice {
     PFN_vkGetInstanceProcAddr get_instance_proc_addr;
     PFN_vkGetDeviceProcAddr get_device_proc_addr;
     const wchar_t* library_folder; /* Where nvngx_dlss.dll is. */
+    const wchar_t* reconstruction_folder; /* Where nvngx_dlssd.dll is, or null. */
     const wchar_t* data_folder;    /* Where DLSS may write files. */
     void (*log)(const char* message);
 } DlssBridgeDevice;
@@ -32,6 +33,13 @@ typedef struct DlssBridgeImage {
     uint32_t width;
     uint32_t height;
 } DlssBridgeImage;
+
+/* What Ray Reconstruction knows of the surfaces. The images are like the other inputs. */
+typedef struct DlssBridgeGuides {
+    DlssBridgeImage diffuse_albedo;
+    DlssBridgeImage specular_albedo;
+    DlssBridgeImage normal_roughness; /* Roughness is in alpha. */
+} DlssBridgeGuides;
 
 /* Images may be larger than what is used of them, which starts at the top left. DLSS keeps handles
  * to their views, so views may not be destroyed before DlssBridgeStop. */
@@ -46,14 +54,19 @@ typedef struct DlssBridgeFrame {
     float jitter_y;
     float milliseconds;
     int reset;
+    /* With these, Ray Reconstruction takes the place of Super Resolution. Its color has no upper
+     * limit and is linear. */
+    const DlssBridgeGuides* guides;
 } DlssBridgeFrame;
 
 /* All functions return 0 on success and an NGX error otherwise. */
 typedef uint32_t (*PFN_DlssBridgeVersion)(void);
 typedef uint32_t (*PFN_DlssBridgeStart)(const DlssBridgeDevice* device);
+/* Whether there is Ray Reconstruction. */
+typedef uint32_t (*PFN_DlssBridgeCanReconstruct)(void);
 typedef uint32_t (*PFN_DlssBridgeResize)(VkCommandBuffer commands, uint32_t render_width,
                                          uint32_t render_height, uint32_t output_width,
-                                         uint32_t output_height);
+                                         uint32_t output_height, int reconstructs);
 typedef uint32_t (*PFN_DlssBridgeEvaluate)(VkCommandBuffer commands, const DlssBridgeFrame* frame);
 typedef void (*PFN_DlssBridgeStop)(void);
 
