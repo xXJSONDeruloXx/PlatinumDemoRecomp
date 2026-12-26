@@ -77,7 +77,7 @@ class Game:
             now = time.monotonic()
             history.append((now, px, pz))
             if self.face(math.atan2(px - x, pz - z)) < 0.6:
-                self.command("w*0.35")
+                self.command("hold w 0.35")
             old = next(entry for entry in history if entry[0] >= now - 1.5)
             if now - history[0][0] > 1.5 and math.hypot(px - old[1], pz - old[2]) < 0.4:
                 if jumps == 3:
@@ -104,7 +104,7 @@ class Game:
             if math.dist(last, (px, pz)) > 0.1:
                 last, moved = (px, pz), now
             if self.face(math.atan2(px - x, pz - z)) < 0.3 and distance > 0.3:
-                self.command("w*0.15")
+                self.command("hold w 0.15")
                 blocked = now - moved > 0.4
                 if now - jumped > 1.3 and (blocked or height - py > 0.5 and distance < 2.2):
                     self.command("space")

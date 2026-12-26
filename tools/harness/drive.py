@@ -194,7 +194,7 @@ def main():
     events, shots, titles = parse_keys(args.keys), [], []
     commands = args.out / "commands"
     commands.write_text("", "utf-8")
-    obeyed, leaving, held = 0, False, set()
+    obeyed, leaving, held, until = 0, False, set(), {}
     with open(args.out / "stdout.log", "wb") as log:
         start = time.monotonic()
         game = subprocess.Popen(command, cwd=args.cwd, stdout=log, stderr=subprocess.STDOUT)
@@ -216,6 +216,11 @@ def main():
                     elif line.startswith("point "):
                         if hwnd:
                             user32.PostMessageW(hwnd, WM_POINTER, *map(int, line.split()[1:]))
+                    elif line.startswith("hold "):  # Down for that long. The same line again makes it longer.
+                        _, key, seconds = line.split()
+                        if hwnd and key not in until:
+                            send_key(hwnd, key, True)
+                        until[key] = now + float(seconds)
                     elif line.startswith("chapter "):
                         if hwnd:
                             user32.PostMessageW(hwnd, WM_CHAPTER, CHAPTERS[line.split()[1]], 0)
@@ -233,6 +238,10 @@ def main():
                             continue
                         events = sorted(events + pressed, key=lambda e: e[0])
                 obeyed = len(lines)
+                for key in [key for key, end in until.items() if end <= now]:
+                    del until[key]
+                    if hwnd:
+                        send_key(hwnd, key, False)
                 while events and events[0][0] <= now:
                     _, key, down = events.pop(0)
                     if hwnd:
