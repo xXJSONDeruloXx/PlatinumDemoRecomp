@@ -10,7 +10,6 @@
 #include "port/ray_tracer.h"
 #include "port/settings.h"
 #include "video_core/host_shaders/ray_tracing_add_comp.h"
-#include "video_core/host_shaders/ray_tracing_adjust_comp.h"
 #include "video_core/host_shaders/ray_tracing_learn_comp.h"
 #include "video_core/host_shaders/ray_tracing_place_comp.h"
 #include "video_core/host_shaders/ray_tracing_reflect_comp.h"
@@ -37,6 +36,7 @@ constexpr u32 VertexSize = 16;
 constexpr u32 FirstCapacity = 3 * 256 * 1024;
 constexpr u32 LastCapacity = 3 * 8 * 1024 * 1024;
 constexpr u32 MaxColors = 8 * 1024 * 1024;
+constexpr u32 LightWords = 4; ///< In front of the colors.
 constexpr u32 MaxMeshList = 64 * 1024;
 constexpr u32 NumBindings = 19;
 
@@ -324,7 +324,6 @@ void RayTracer::CreatePipelines() {
     temporal_pipeline = create(RAY_TRACING_TEMPORAL_COMP);
     spatial_pipeline = create(RAY_TRACING_SPATIAL_COMP);
     learn_pipeline = create(RAY_TRACING_LEARN_COMP);
-    adjust_pipeline = create(RAY_TRACING_ADJUST_COMP);
     reflect_pipeline = create(RAY_TRACING_REFLECT_COMP);
     add_pipeline = create(RAY_TRACING_ADD_COMP);
     place_pipeline = create(RAY_TRACING_PLACE_COMP);
@@ -332,7 +331,7 @@ void RayTracer::CreatePipelines() {
     mesh_lists = MakeBuffer(MaxMeshList * sizeof(u32),
                             BufferUsage::eTransferDst | BufferUsage::eStorageBuffer,
                             MemoryType::DeviceLocal);
-    colors = MakeBuffer(vk::DeviceSize{MaxColors + 8} * sizeof(u32), // The light comes first.
+    colors = MakeBuffer(vk::DeviceSize{LightWords + MaxColors} * sizeof(u32),
                         BufferUsage::eTransferDst | BufferUsage::eStorageBuffer,
                         MemoryType::DeviceLocal);
 
@@ -370,7 +369,8 @@ void RayTracer::CreateImage(OwnImage& own, vk::Extent2D extent, vk::Format forma
         .mipLevels = 1,
         .arrayLayers = 1,
         .samples = vk::SampleCountFlagBits::e1,
-        .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferSrc,
+        .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferSrc |
+                 vk::ImageUsageFlagBits::eTransferDst,
         .initialLayout = vk::ImageLayout::eUndefined,
     });
     Vulkan::SetObjectName(device, own.image.image, name);
@@ -448,8 +448,29 @@ vk::Pipeline RayTracer::CapturePipeline(const Vulkan::GraphicsPipeline& pipeline
     return *it->second;
 }
 
+void RayTracer::StartShadowMap(VAddr map, u32 cascade) {
+    if (map != shadow_map) {
+        const bool is_sure = shadow_map != 0 && (shadow_map == sun_map || num_started > 1);
+        if (cascade != 0 || is_sure) {
+            return;
+        }
+        DropShadowMap();
+        shadow_map = map;
+    }
+    StartCascade(cascade);
+    num_started = cascade + 1;
+}
+
+void RayTracer::DropShadowMap() {
+    for (u32 i = 0; i < MaxCascades; ++i) {
+        StartCascade(i);
+    }
+    casters.clear();
+    shadow_map = 0;
+    num_started = 0;
+}
+
 void RayTracer::StartCascade(u32 cascade) {
-    has_scene = false;
     if (cascade < MaxCascades) {
         for (auto& meshes : cascades[cascade].meshes) {
             meshes.clear();
@@ -458,6 +479,7 @@ void RayTracer::StartCascade(u32 cascade) {
         cascades[cascade].vertices[WithHoles].used = 0;
         cascades[cascade].has_camera = false;
         cascades[cascade].is_drawn = false;
+        cascades[cascade].has_old_indirect |= cascades[cascade].has_indirect;
         cascades[cascade].has_indirect = false;
     }
 }
@@ -537,8 +559,13 @@ void RayTracer::Capture(const Vulkan::GraphicsPipeline& pipeline, const LoadCode
     }
 }
 
-void RayTracer::BeforeIndirect() {
+void RayTracer::BeforeIndirect(u32 cascade) {
     scheduler.EndRendering();
+    if (cascade < MaxCascades && std::exchange(cascades[cascade].has_old_indirect, false)) {
+        Barrier();
+        scheduler.CommandBuffer().fillBuffer(cascades[cascade].vertices[Indirect].buffer->buffer, 0,
+                                             vk::WholeSize, 0xffffffff);
+    }
     Barrier();
 }
 
@@ -585,7 +612,7 @@ void RayTracer::See(const Vulkan::GraphicsPipeline& pipeline, const LoadCode& lo
         ++object.times_seen;
     }
     if (object.num_vertices != 0 || object.times_seen < FramesUntilKept ||
-        num_new_objects >= MaxNewObjects ||
+        new_objects.size() >= MaxNewObjects ||
         num_object_vertices + seen.num_vertices > MaxObjectVertices) {
         return;
     }
@@ -619,7 +646,7 @@ void RayTracer::See(const Vulkan::GraphicsPipeline& pipeline, const LoadCode& lo
         }
     }
     num_object_vertices += seen.num_vertices;
-    ++num_new_objects;
+    new_objects.push_back({object.mesh, object.place});
 
     Vertices vertices{
         .buffer = MakeBuffer(vk::DeviceSize{seen.num_vertices} * VertexSize,
@@ -654,10 +681,8 @@ void RayTracer::ForgetObjects() {
     // An object that has moved is a new one. The old one is near it, and no longer drawn.
     const auto has_moved = [&](const Object& object) {
         return object.last_seen != frame &&
-               std::ranges::any_of(objects, [&](const auto& entry) {
-                   const auto& other = entry.second;
-                   return other.num_vertices != 0 && other.mesh == object.mesh &&
-                          other.last_seen == frame &&
+               std::ranges::any_of(new_objects, [&](const NewObject& other) {
+                   return other.mesh == object.mesh &&
                           std::hypot(other.place[0] - object.place[0],
                                      other.place[1] - object.place[1],
                                      other.place[2] - object.place[2]) < 3.0f;
@@ -671,7 +696,7 @@ void RayTracer::ForgetObjects() {
             is_kept && it->first % 16 == frame % 16 &&
             Fingerprint(object.indices, object.size_of_indices) != object.fingerprint;
         const bool is_gone = is_kept
-                                 ? is_replaced || (num_new_objects != 0 && has_moved(object))
+                                 ? is_replaced || has_moved(object)
                                  : object.last_seen + 2 < frame;
         if (is_gone) {
             Remove(std::move(object));
@@ -680,7 +705,7 @@ void RayTracer::ForgetObjects() {
             ++it;
         }
     }
-    num_new_objects = 0;
+    new_objects.clear();
 
     // Makes room in time, with what the game hasn't drawn for longest.
     const auto num_kept = std::ranges::count_if(
@@ -982,6 +1007,8 @@ void RayTracer::PrepareNextFrame() {
                 // NaN, which is how a triangle is left out.
                 vertices.used = std::min(needed / 3 * 3 + 3 * 1024, vertices.capacity);
                 cmdbuf.fillBuffer(vertices.buffer->buffer, 0, vk::WholeSize, 0xffffffff);
+                cascades[i].has_indirect = false;
+                cascades[i].has_old_indirect = false;
             }
         }
     }
@@ -997,7 +1024,12 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
         CreateImages(images.size, TracesBounces());
     }
     Barrier();
-    // No more rays go through the scene of the last frame.
+    if (shadow_map != images.shadow_map_address) {
+        DropShadowMap();
+    }
+    sun_map = images.shadow_map_address;
+    // No more rays go through the scene of the last frame, even when there is no new one.
+    has_scene = false;
     for (auto& structure : forgotten) {
         Release(std::move(structure));
     }
@@ -1005,8 +1037,12 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
     ForgetObjects();
     const bool can_trace = BuildStructures(game);
     PrepareNextFrame();
-    previous_casters.swap(casters);
-    casters.clear();
+    if (can_trace) {
+        previous_casters.swap(casters);
+    }
+    // What the game doesn't draw again is out of date.
+    const auto drawn = std::ranges::find_if_not(cascades, &Cascade::is_drawn) - cascades.begin();
+    DropShadowMap();
 
     const auto from_view = Invert(ToMatrix(game.to_view));
     const auto to_shadow = ToShadow(game);
@@ -1068,12 +1104,8 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
                    game.pixel[FarValueConstant], 0.0f};
     values.size = {static_cast<s32>(size.width), static_cast<s32>(size.height),
                    static_cast<s32>(frame), starts_over};
-    s32 num_cascades = 0;
-    while (num_cascades < static_cast<s32>(MaxCascades) && cascades[num_cascades].is_drawn) {
-        ++num_cascades;
-    }
     const auto& settings = GetSettings();
-    values.counts = {num_cascades, Settings::NumRays(settings.ray_traced_shadows),
+    values.counts = {static_cast<s32>(drawn), Settings::NumRays(settings.ray_traced_shadows),
                      std::max(Settings::NumRays(settings.ray_traced_occlusion),
                               Settings::NumRays(settings.ray_traced_bounces)),
                      has_bounces};
@@ -1149,9 +1181,6 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
         starts_over = false;
     } else {
         starts_over = true;
-    }
-    for (u32 i = 0; i < MaxCascades; ++i) {
-        StartCascade(i); // What the game doesn't draw again is out of date.
     }
     ++frame;
     has_scene = true;
@@ -1231,7 +1260,6 @@ vk::Image RayTracer::Reflect(const ReflectionImages& images) {
     };
     if (!has_learned) {
         dispatch(*learn_pipeline, size, 64);
-        dispatch(*adjust_pipeline, {1, 1}, 8);
         has_learned = true;
     }
     if (!TracesReflections()) {
@@ -1239,6 +1267,59 @@ vk::Image RayTracer::Reflect(const ReflectionImages& images) {
     }
     dispatch(*reflect_pipeline, images.size, 8);
     return reflections[which].image.image;
+}
+
+void RayTracer::SetLight(const std::array<float, 3>& sun, vk::Buffer exposure,
+                         vk::DeviceSize offset) {
+    if (!colors) {
+        return;
+    }
+    scheduler.EndRendering();
+    Barrier();
+    const auto cmdbuf = scheduler.CommandBuffer();
+    cmdbuf.updateBuffer(colors->buffer, 0, sizeof(sun), sun.data());
+    cmdbuf.copyBuffer(exposure, colors->buffer,
+                      vk::BufferCopy{
+                          .srcOffset = offset,
+                          .dstOffset = sizeof(sun),
+                          .size = sizeof(float),
+                      });
+    Barrier();
+}
+
+vk::Image RayTracer::Convert(vk::Image from, vk::Extent2D extent, vk::Format format) {
+    // Each size and format keeps its own, as every frame needs the same few.
+    auto it = std::ranges::find_if(converted, [&](const Converted& image) {
+        return image.own.image.image && image.size == extent && image.format == format;
+    });
+    if (it == converted.end()) {
+        std::ranges::rotate(converted, converted.end() - 1);
+        it = converted.begin();
+        CreateImage(it->own, extent, format, "Converted picture");
+        it->size = extent;
+        it->format = format;
+    }
+    constexpr vk::ImageSubresourceLayers layers{
+        .aspectMask = vk::ImageAspectFlagBits::eColor,
+        .layerCount = 1,
+    };
+    const std::array corners{
+        vk::Offset3D{0, 0, 0},
+        vk::Offset3D{static_cast<s32>(extent.width), static_cast<s32>(extent.height), 1},
+    };
+    scheduler.EndRendering();
+    Barrier();
+    scheduler.CommandBuffer().blitImage(from, vk::ImageLayout::eGeneral, it->own.image.image,
+                                        vk::ImageLayout::eGeneral,
+                                        vk::ImageBlit{
+                                            .srcSubresource = layers,
+                                            .srcOffsets = corners,
+                                            .dstSubresource = layers,
+                                            .dstOffsets = corners,
+                                        },
+                                        vk::Filter::eNearest);
+    Barrier();
+    return it->own.image.image;
 }
 
 vk::Image RayTracer::AddBounces(const SurfaceImages& images) {

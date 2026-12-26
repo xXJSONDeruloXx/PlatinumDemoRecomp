@@ -8,7 +8,7 @@
 //
 // REFLECT adds to a reflection pass of the game what isn't on the screen. The triangles have no
 // material, so LEARN keeps the color of those that are on the screen for when they no longer are.
-// When it gets darker or the light changes its color, ADJUST does that to all of them.
+// It is kept relative to the light, so that all of them get darker when the sun goes down.
 //
 // The rays for occlusion can bring the color of what they hit, too. That is the light that bounces
 // off it, and ADD puts it on the picture.
@@ -64,18 +64,19 @@ layout(set = 0, binding = 11, std430) readonly buffer Meshes {
     uint meshes[];
 };
 #endif
-#if defined(HAS_RAYS) || defined(ADJUST)
+#if defined(HAS_RAYS)
 // One for the whole mesh, and then one for every triangle. Those that nobody saw yet are zero. They
 // are kept as they were when the light was one, and are never at the start.
 layout(set = 0, binding = 12, std430) buffer Colors {
-    vec4 light; // Zero at first.
-    ivec4 change; // Sum of the logarithms, and how many there are.
+    vec4 light; // The color of the sun, and the exposure. Zero at first.
     uint colors[];
 };
-const float ChangeScale = 256.0;
 
+// What a kept color has to be multiplied with to look as bright as it does now. The sky still gives
+// light after the sun has set, and the only sign of how much is how far the exposure goes up.
 vec3 Light() {
-    return light.a == 0.0 ? vec3(1.0) : light.rgb;
+    const float exposure = light.a;
+    return exposure == 0.0 ? vec3(1.0) : light.rgb * exposure + min(100.0 * exposure, 20.0);
 }
 #endif
 #if defined(LEARN) || defined(REFLECT)
@@ -394,17 +395,8 @@ void main() {
     }
     const uvec2 found = FindColors();
     if (found.x != 0u) {
-        const vec3 color = LitColor((vec2(pixel) + 0.5) / vec2(size.xy)) / Light();
-        const uint before = colors[found.x];
-        // Further away it would be the fog that changes, as one comes closer.
-        if (before != 0u && distance < 15.0) {
-            const vec3 more = log2(max(color, vec3(1e-4)) / max(Unpack(before), vec3(1e-4)));
-            const ivec3 parts = ivec3(clamp(more, -4.0, 4.0) * ChangeScale);
-            atomicAdd(change.x, parts.x);
-            atomicAdd(change.y, parts.y);
-            atomicAdd(change.z, parts.z);
-            atomicAdd(change.w, 1);
-        }
+        const vec3 lit = LitColor((vec2(pixel) + 0.5) / vec2(size.xy));
+        const vec3 color = lit / Light();
         Learn(found.x, color, 0.3);
         Learn(found.y, color, 0.02);
     }
@@ -763,19 +755,6 @@ void main() {
     } else {
         imageStore(result, pixel, center);
     }
-}
-
-#elif defined(ADJUST)
-
-void main() {
-    if (gl_LocalInvocationIndex != 0u) {
-        return;
-    }
-    if (change.w >= 64) {
-        const vec3 mean = vec3(change.xyz) / (float(change.w) * ChangeScale);
-        light = vec4(clamp(Light() * exp2(0.5 * mean), 1.0 / 256.0, 256.0), 1.0);
-    }
-    change = ivec4(0);
 }
 
 #elif defined(PLACE)

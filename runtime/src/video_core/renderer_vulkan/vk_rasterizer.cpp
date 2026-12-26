@@ -248,6 +248,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
     ApplyTracedReflections(pipeline, state);
     ApplyBouncedLight(pipeline, state);
+    ShowSun(pipeline);
 
     ResetBindings(false);
 }
@@ -575,18 +576,22 @@ static bool IsAffine(std::span<const float, 16> m) {
 void Rasterizer::CaptureForRays(const GraphicsPipeline* pipeline, const RenderState& state,
                                 std::optional<u32> num_vertices,
                                 const Port::RayTracer::Draw& draw) {
-    if (!sun_shadow_map || !db_desc.image_id ||
-        texture_cache.GetImage(db_desc.image_id).image_uid != *sun_shadow_map ||
-        !ray_tracer.IsEnabled()) {
+    if (!db_desc.image_id || !ray_tracer.IsEnabled()) {
         return;
     }
-    const u32 cascade = db_desc.desc.view_info.range.base.layer;
+    // Where the game has it. The cache may find the map within an older one.
+    const auto& map = db_desc.desc.info;
+    if (map.size.width != map.size.height) {
+        return; // Shadow maps are square.
+    }
+    const u32 cascade = liverpool->regs.depth_view.slice_start;
     const auto prim_type = pipeline->GetGraphicsKey().prim_type;
     if (prim_type == AmdGpu::PrimitiveType::RectList) {
-        ray_tracer.StartCascade(cascade); // This clears it.
+        ray_tracer.StartShadowMap(map.guest_address, cascade); // This clears it.
         return;
     }
-    if (prim_type != AmdGpu::PrimitiveType::TriangleList) {
+    if (prim_type != AmdGpu::PrimitiveType::TriangleList ||
+        !ray_tracer.IsCapturing(map.guest_address)) {
         return;
     }
     const auto& bounds = liverpool->regs.viewports[0];
@@ -606,10 +611,16 @@ void Rasterizer::CaptureForRays(const GraphicsPipeline* pipeline, const RenderSt
             }
             std::memcpy(camera.data(), std::bit_cast<const void*>(buffer.base_address),
                         sizeof(camera));
-            // The sun has no perspective.
-            if (IsAffine(std::span{camera}.first<16>()) && IsAffine(std::span{camera}.last<16>())) {
+            if (!IsAffine(std::span{camera}.last<16>())) {
+                continue;
+            }
+            if (IsAffine(std::span{camera}.first<16>())) {
                 ray_tracer.SetCamera(cascade, camera);
                 break;
+            }
+            if (std::abs(camera[11]) == 1.0f && camera[15] == 0.0f) {
+                ray_tracer.DropShadowMap(); // The sun has no perspective. This is another light.
+                return;
             }
         }
     }
@@ -621,7 +632,7 @@ void Rasterizer::CaptureForRays(const GraphicsPipeline* pipeline, const RenderSt
         ray_tracer.Capture(*pipeline, load_code, cascade, fragment && fragment->has_discard,
                            *num_vertices, mesh, viewport, draw);
     } else {
-        ray_tracer.BeforeIndirect();
+        ray_tracer.BeforeIndirect(cascade);
         auto next = state;
         next.depth_stencil_attachment.depth_clear = false;
         next.depth_stencil_attachment.stencil_clear = false;
@@ -709,6 +720,7 @@ bool Rasterizer::ApplyRayTracer(const GraphicsPipeline* pipeline) {
         velocity = info(1);
         normals = info(3);
         read(*fragment, world_to_view);
+        ray_tracer.StartPicture();
         return false;
     }
 
@@ -744,7 +756,8 @@ bool Rasterizer::ApplyRayTracer(const GraphicsPipeline* pipeline) {
             .shadow_map = info(1),
             .velocity = velocity,
             .size = scene_size,
-            .shadow_map_size = size(shadow_map_id),
+            .shadow_map_address =
+                image_bindings[images.first_image_binding + 1].desc.info.guest_address,
         },
         constants);
     normals = vk::DescriptorImageInfo{};
@@ -840,7 +853,7 @@ void Rasterizer::ApplyTracedReflections(const GraphicsPipeline* pipeline,
         .far_distance = far_distance,
     });
     if (traced) {
-        ReplaceTarget(target, traced);
+        ReplaceTarget(traced);
     }
 }
 
@@ -870,11 +883,33 @@ void Rasterizer::ApplyBouncedLight(const GraphicsPipeline* pipeline, const Rende
         .size{target.info.size.width, target.info.size.height},
     });
     if (lit) {
-        ReplaceTarget(target, lit);
+        ReplaceTarget(lit);
     }
 }
 
-void Rasterizer::ReplaceTarget(VideoCore::Image& target, vk::Image from) {
+void Rasterizer::ShowSun(const GraphicsPipeline* pipeline) {
+    const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    if (!fragment || fragment->pgm_hash != Port::RayTracer::SunPass || !ray_tracer.IsEnabled() ||
+        bound_buffers.size() < 2) {
+        return;
+    }
+    const auto light = fragment->buffers[0].GetSharp(*fragment);
+    std::array<float, 3> color;
+    if (light.GetSize() < sizeof(color)) {
+        return;
+    }
+    std::memcpy(color.data(), std::bit_cast<const void*>(light.base_address), sizeof(color));
+    const auto& frame = bound_buffers[1]; // The buffers of the fragment stage come first.
+    ray_tracer.SetLight(color, frame.buffer->Handle(), frame.offset + sizeof(float));
+}
+
+void Rasterizer::ReplaceTarget(vk::Image from) {
+    const auto& [id, desc] = cb_descs[0];
+    auto& target = texture_cache.GetImage(id);
+    const vk::Extent2D size{target.info.size.width, target.info.size.height};
+    // The image may have been made for something else that was in the same memory, in another
+    // format. What counts is how the game sees it, so only the bits are copied.
+    const auto converted = ray_tracer.Convert(from, size, desc.view_info.format);
     runtime.Transit(&target, vk::ImageLayout::eTransferDstOptimal,
                     vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite);
     runtime.FlushBarriers();
@@ -882,20 +917,13 @@ void Rasterizer::ReplaceTarget(VideoCore::Image& target, vk::Image from) {
         .aspectMask = vk::ImageAspectFlagBits::eColor,
         .layerCount = 1,
     };
-    const std::array corners{
-        vk::Offset3D{0, 0, 0},
-        vk::Offset3D{s32(target.info.size.width), s32(target.info.size.height), 1},
-    };
-    // This also converts to the format of the game's image.
-    scheduler.CommandBuffer().blitImage(from, vk::ImageLayout::eGeneral, target.GetImage(),
+    scheduler.CommandBuffer().copyImage(converted, vk::ImageLayout::eGeneral, target.GetImage(),
                                         vk::ImageLayout::eTransferDstOptimal,
-                                        vk::ImageBlit{
+                                        vk::ImageCopy{
                                             .srcSubresource = layers,
-                                            .srcOffsets = corners,
                                             .dstSubresource = layers,
-                                            .dstOffsets = corners,
-                                        },
-                                        vk::Filter::eNearest);
+                                            .extent{size.width, size.height, 1},
+                                        });
 }
 
 void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {

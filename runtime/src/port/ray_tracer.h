@@ -53,6 +53,7 @@ public:
     static constexpr u64 ReflectionPass = 0x1ba00ded;       ///< On what is wet or polished.
     static constexpr u64 WaterReflectionPass = 0x923701f1;
     static constexpr u64 AmbientPass = 0x672ccef4; ///< Light of the surroundings, from probes.
+    static constexpr u64 SunPass = 0xa56a2760;     ///< Light of the sun.
 
     static constexpr u32 MaxCascades = 4;
 
@@ -68,7 +69,7 @@ public:
         vk::DescriptorImageInfo shadow_map;
         vk::DescriptorImageInfo velocity;
         vk::Extent2D size;
-        vk::Extent2D shadow_map_size;
+        VAddr shadow_map_address;
     };
 
     struct ReflectionImages {
@@ -120,8 +121,20 @@ public:
     bool TracesReflections() const;
     bool TracesBounces() const;
 
-    /// Forgets the geometry of a cascade. The game is about to draw it anew.
-    void StartCascade(u32 cascade);
+    /// Tells that the game is about to draw a layer of a shadow map. The game often moves its maps
+    /// in memory, so which of them is the one of the sun is known for sure only in Trace. Until then
+    /// it is the one with several layers, or the one at the last known place.
+    void StartShadowMap(VAddr map, u32 cascade);
+    bool IsCapturing(VAddr map) const {
+        return map == shadow_map && map != 0;
+    }
+    /// Forgets what was captured, when it isn't the map of the sun.
+    void DropShadowMap();
+
+    /// Has to come before the first pass of a picture that uses the results.
+    void StartPicture() {
+        has_scene = false;
+    }
 
     /// Tells how a cascade is seen: to the screen from the view, and to that from the world.
     void SetCamera(u32 cascade, const std::array<float, 32>& camera);
@@ -139,7 +152,7 @@ public:
     /// has recorded another one, see BeforeIndirect.
     void CaptureIndirect(const Vulkan::GraphicsPipeline& pipeline, const LoadCode& load_code,
                          u32 cascade, const Viewport& viewport, const Draw& draw);
-    void BeforeIndirect();
+    void BeforeIndirect(u32 cascade);
 
     /// Takes note of an object that is drawn into the picture. When it is worth keeping, its draw
     /// is repeated. Ends rendering then.
@@ -163,6 +176,13 @@ public:
     vk::Image SunImage() const {
         return sun_image.image.image;
     }
+    /// What the game lights the picture with. Colors that were seen in another light are kept
+    /// relative to that. Only the GPU knows the exposure.
+    void SetLight(const std::array<float, 3>& sun, vk::Buffer exposure, vk::DeviceSize offset);
+
+    /// The same picture in another format. It is in the general layout until the next one.
+    vk::Image Convert(vk::Image from, vk::Extent2D size, vk::Format format);
+
     vk::Image OcclusionImage() const {
         return occlusion_image.image.image;
     }
@@ -211,6 +231,7 @@ private:
         bool has_camera{};
         bool is_drawn{};
         bool has_indirect{};
+        bool has_old_indirect{}; ///< Triangles that have to be cleared first.
     };
 
     /// An object that isn't in the shadow map.
@@ -243,6 +264,7 @@ private:
     void CreateImage(OwnImage& own, vk::Extent2D size, vk::Format format, const char* name);
     void CreateImages(vk::Extent2D size, bool has_bounces);
     u32 FindColors(u64 mesh, u32 num_triangles);
+    void StartCascade(u32 cascade);
     vk::Pipeline CapturePipeline(const Vulkan::GraphicsPipeline& pipeline,
                                  const LoadCode& load_code);
     void Record(vk::Pipeline capture, Vertices& vertices, vk::DeviceSize offset, bool is_indirect,
@@ -262,6 +284,9 @@ private:
 
     std::unordered_map<const Vulkan::GraphicsPipeline*, vk::UniquePipeline> capture_pipelines;
     std::array<Cascade, MaxCascades> cascades;
+    VAddr shadow_map{}; ///< That is captured now.
+    VAddr sun_map{};    ///< That was the one of the sun in the last frame.
+    u32 num_started{};
     std::optional<VideoCore::UniqueBuffer> counters;      ///< Bytes of the indirect draws.
     std::optional<VideoCore::UniqueBuffer> read_counters; ///< Where the CPU can see them.
     const u32* counted{};
@@ -272,7 +297,11 @@ private:
     std::unordered_set<u64> casters; ///< The meshes that this frame has in the shadow map.
     std::unordered_set<u64> previous_casters;
     u32 num_object_vertices{};
-    u32 num_new_objects{};
+    struct NewObject {
+        u64 mesh;
+        std::array<float, 3> place;
+    };
+    std::vector<NewObject> new_objects; ///< In this frame.
     Structure scene;
     bool has_scene{}; ///< Whether it is that of this frame.
 
@@ -289,7 +318,6 @@ private:
     vk::UniquePipeline temporal_pipeline;
     vk::UniquePipeline spatial_pipeline;
     vk::UniquePipeline learn_pipeline;
-    vk::UniquePipeline adjust_pipeline;
     vk::UniquePipeline reflect_pipeline;
     vk::UniquePipeline add_pipeline;
     vk::UniquePipeline place_pipeline;
@@ -299,6 +327,13 @@ private:
     std::array<Signal, 2> history;
     std::array<Signal, 2> work;
     OwnImage lit_image; ///< With the bounced light.
+
+    struct Converted {
+        OwnImage own;
+        vk::Extent2D size;
+        vk::Format format;
+    };
+    std::array<Converted, 3> converted; ///< The light, and what two kinds of surfaces reflect.
     OwnImage sun_image;
     OwnImage occlusion_image;
     std::array<OwnImage, 2> reflections; ///< Those of water come last.

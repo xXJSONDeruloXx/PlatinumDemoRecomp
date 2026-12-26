@@ -148,8 +148,11 @@ private:
     void ShowToRays(const GraphicsPipeline* pipeline, u32 index_offset,
                     const Port::RayTracer::Draw& draw);
 
-    /// Puts a picture of the ray tracer in the place of a render target.
-    void ReplaceTarget(VideoCore::Image& target, vk::Image from);
+    /// Tells the ray tracer about the light that the game just drew the sun with.
+    void ShowSun(const GraphicsPipeline* pipeline);
+
+    /// Puts a picture of the ray tracer in the place of the first render target.
+    void ReplaceTarget(vk::Image from);
 
     /// Shows a draw to the ray tracer, after it was done with this state. The number of vertices is
     /// missing when only the GPU knows it.
