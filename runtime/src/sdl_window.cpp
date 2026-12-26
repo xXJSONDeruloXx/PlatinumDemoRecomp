@@ -99,6 +99,26 @@ static Uint32 SDLCALL PollControllerLightColour(void* userdata, SDL_TimerID time
     return interval;
 }
 
+/// The window is as big as the picture, or smaller in the same shape when it wouldn't fit on the
+/// monitor. Another shape would only add black bars.
+static Port::Settings::Size FindWindowSize(Port::Settings::Size fallback) {
+    constexpr int TitleBar = 40;
+    const SDL_DisplayID display = SDL_GetPrimaryDisplay();
+    const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(display);
+    SDL_Rect room;
+    if (!mode || !SDL_GetDisplayUsableBounds(display, &room) || room.h <= TitleBar) {
+        return fallback;
+    }
+    const auto picture = Port::GetSettings().Output({
+        static_cast<int>(mode->w * mode->pixel_density),
+        static_cast<int>(mode->h * mode->pixel_density),
+    });
+    const float scale = std::min({1.0f, static_cast<float>(room.w) / picture.width,
+                                  static_cast<float>(room.h - TitleBar) / picture.height});
+    return {static_cast<int>(std::lround(picture.width * scale)),
+            static_cast<int>(std::lround(picture.height * scale))};
+}
+
 WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controllers_,
                      std::string_view window_title)
     : width{width_}, height{height_}, controllers{*controllers_} {
@@ -116,6 +136,12 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
     }
 #endif
     SDL_InitSubSystem(SDL_INIT_AUDIO);
+
+    if (width == 1280 && height == 720) { // Nobody asked for another size.
+        const auto size = FindWindowSize({width, height});
+        width = size.width;
+        height = size.height;
+    }
 
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING,
