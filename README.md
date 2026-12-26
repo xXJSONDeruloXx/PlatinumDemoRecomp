@@ -13,9 +13,11 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
 - **Any resolution and shape**, ultrawide included, with a render scale from 25 % to 200 %
 - **An interface that fits ultrawide**: in the corners of the screen, or centred as on a 16:9 one
 - **DLSS and FSR** in place of the game's own antialiasing, or that one if you prefer it
-- **Ray tracing**, if you like, each part with levels of its own: shadows of the sun that get softer with distance, water
-  that mirrors what is not on the screen, light that bounces off what the sun shines on, and corners that darken by what
-  is really there. F9 switches between the game's look and rays while you play. [How it works](docs/ray-tracing.md)
+- **Ray tracing**, if you like, each part with levels of its own: shadows of the sun and of lamps that get softer with
+  distance, water and wet streets that mirror what is not on the screen, light that bounces off what the sun shines on,
+  and corners that darken by what is really there. F9 switches between the game's look and rays while you play
+- **Path tracing** for very fast graphics cards: light is followed from the sun, the sky and the lamps, off one thing onto
+  the next. With **DLSS Ray Reconstruction** for sharp reflections without noise. [How it all works](docs/ray-tracing.md)
 - **Frame rates up to 360 FPS**, with the game at its normal speed
 - **Mouse and keyboard**: the mouse turns the camera directly instead of pretending to be a stick, all keys can be
   changed, and names can be typed
@@ -35,6 +37,8 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
 | ![The game's own shadows](docs/images/rays-off.jpg) | ![Ray traced shadows](docs/images/rays-on.jpg) |
 | **Reflections of the game** | **Ray traced** |
 | ![The water mirrors only what is on the screen](docs/images/reflections-off.jpg) | ![The water mirrors the cliff above the screen as well](docs/images/reflections-on.jpg) |
+| **Light of the game** | **Path traced** |
+| ![The gate is dark and gray in the shade](docs/images/paths-off.jpg) | ![Sunlight from the square brightens the gate](docs/images/paths-on.jpg) |
 
 ![The fight with the Iron Giant](docs/images/boss.webp)
 
@@ -64,8 +68,8 @@ port or of the graphics driver.
 You need 64-bit Windows 10 or 11, a processor with AVX2, 16 GB of memory, and a graphics card with Vulkan 1.3 and an
 up-to-date driver. Large scenes, like the city, take a fast processor.
 
-**DLSS** needs a GeForce RTX card and one file from NVIDIA, whose license doesn't allow this project to include it. The
-settings offer to download it from NVIDIA. Until then FSR is used.
+**DLSS** and its Ray Reconstruction need a GeForce RTX card and a file each from NVIDIA, whose license doesn't allow this
+project to include them. The settings offer to download them from NVIDIA. Until then FSR is used.
 
 ### Controls
 
@@ -99,10 +103,11 @@ one game, and wouldn't exist without the work of its authors. On top of it come:
 - changes to the game's code while it loads: resolution, aspect ratio, interface, frame rate, camera, vehicles, and
   fixes for faults of the demo itself: a black screen when a logo was skipped, and plants that were missing or in the
   wrong place for a single frame, the more often the higher the frame rate
-- DLSS and FSR, fed with the game's own motion, depth and camera jitter
+- DLSS and FSR, fed with the game's own motion and depth. The game shifts its picture by parts of a pixel for its own
+  antialiasing, in a pattern of 8 frames. The port makes that up to 128, as large scales need it
 - fixes to the runtime for wrong pictures, flicker and crashes that this game showed
 - the settings menu, button prompts, mouse input and key bindings
-- ray tracing, against the triangles that the game draws into its shadow maps and its picture
+- ray tracing and path tracing, against the triangles that the game draws into its shadow maps and its picture
 - a translation of the shaders ahead of time. The port brings a list of the graphics states that whole playthroughs went
   through, finds the shaders for them in your copy of the game, and keeps the result. What the list lacks is translated
   when it is first used
@@ -112,11 +117,10 @@ with native code is the next goal.
 
 ## Known faults
 
-- The city runs at 30 to 60 FPS and the fight at the Citadel at about 40 on a Ryzen 7 7800X3D, because the processor
-  holds them back. Other places are much faster.
-- With "Game's own" antialiasing, edges look rougher than with DLSS or FSR.
-- Rays don't know the colors of ferns and grass, or of what hasn't been on the screen yet. Reflections of those look as
-  without ray tracing.
+- The city and the Citadel run at about 50 to 75 FPS on a Ryzen 7 7800X3D, and fall to 30 in a few scenes, because the
+  processor holds them back. Other places are much faster.
+- With "Game's own" antialiasing, edges look rougher than with DLSS or FSR, as they did on the console.
+- Rays guess the color of what hasn't been on the screen yet.
 - The store at the end of the demo is reported as closed. There is nothing left to order there.
 
 Found another one? [Open an issue](https://github.com/xXJSONDeruloXx/PlatinumDemoRecomp/issues) with your graphics card
@@ -137,7 +141,10 @@ The third step downloads AMD's FSR library and NVIDIA's DLSS SDK, which has
 [a license of its own](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt). Skip it to build without them.
 
 `tools/harness` is how the port is tested: `playthrough.py` starts the game, plays it from beginning to end by itself and
-takes pictures on the way. `profile_cpu.py` shows where the processor spends its time. `tools/re` has what was used to study the game's code and files.
+takes pictures on the way. `agent.py` is for scripts and coding agents: it starts the game, brings it to a chapter, walks,
+takes pictures, changes settings and measures the frame rate, one command for each. All of this runs with `--headless`:
+no window, no sound, and no real controllers, so the computer stays free for other work. Add `--window` to watch.
+`profile_cpu.py` shows where the processor spends its time. `tools/re` has what was used to study the game's code and files.
 
 `runtime/src/port/pipelines.bin` lists the graphics states for the translation ahead of time. To renew it, set
 `PLATINUM_RECORD_PIPELINES` to the path of a new file, play, and run `python tools/pack_pipelines.py FILE`. It adds what
