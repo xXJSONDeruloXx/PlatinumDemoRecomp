@@ -30,6 +30,7 @@ using BufferUsage = vk::BufferUsageFlagBits;
 
 constexpr u32 VertexSize = 16;
 constexpr u32 FirstCapacity = 3 * 256 * 1024;
+constexpr u32 LastCapacity = 3 * 8 * 1024 * 1024;
 
 /// Columns after one another, as in GLSL.
 using Matrix = std::array<double, 16>;
@@ -269,6 +270,7 @@ void RayTracer::CreatePipelines() {
                           BufferUsage::eTransformFeedbackCounterBufferEXT |
                               BufferUsage::eTransferSrc | BufferUsage::eTransferDst,
                           MemoryType::DeviceLocal);
+    scheduler.CommandBuffer().fillBuffer(counters->buffer, 0, vk::WholeSize, 0);
     void* mapped{};
     read_counters = MakeBuffer(sizeof(u32) * MaxCascades, BufferUsage::eTransferDst,
                                MemoryType::HostCached, &mapped);
@@ -603,9 +605,9 @@ void RayTracer::PrepareNextFrame() {
             auto& vertices = cascades[i].vertices[kind];
             const bool is_indirect = kind == Indirect;
             const u32 used = is_indirect ? counted[i] / VertexSize : vertices.used;
-            u32 needed = used + used / 4;
-            if (!vertices.buffer || needed > vertices.capacity) {
-                needed = std::max(needed + needed / 4, FirstCapacity);
+            u32 needed = std::min(used, LastCapacity) / 4 * 5;
+            if (!vertices.buffer || (needed > vertices.capacity && vertices.capacity < LastCapacity)) {
+                needed = std::clamp(needed / 4 * 5, FirstCapacity, LastCapacity);
                 needed -= needed % 3;
                 if (vertices.buffer) {
                     Release(std::move(*vertices.buffer));
