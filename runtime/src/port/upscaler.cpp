@@ -3,12 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <utility>
 
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "port/dlss_files.h"
 #include "port/settings.h"
+#include "port/jitter_patch.h"
 #include "port/upscaler.h"
 #include "video_core/host_shaders/copy_color_frag.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
@@ -111,6 +111,9 @@ bool Upscaler::IsEnabled() {
         }
         if (!backend && wanted != Settings::UpscalerGame) {
             backend = CreateFsr(instance);
+        }
+        if (!backend) {
+            SetJitterFor(1.0f);
         }
         if (backend && !inputs_pipeline) {
             CreatePipelines();
@@ -568,20 +571,17 @@ vk::ImageView Upscaler::Upscale(const UpscalerImage& scene, vk::Format view_form
         LOG_INFO(Render_Vulkan, "The scene is in a {} image and read as {}",
                  vk::to_string(scene.format), vk::to_string(view_format));
     }
-    using Light = UpscalerBackend::Light;
-    const auto& settings = GetSettings();
-    const Light light_now = Reconstructs() ? Light::Noisy
-                            : settings.ray_tracing && settings.path_tracing != Settings::RaysOff
-                                ? Light::Flickering
-                                : Light::Calm;
-    if (std::exchange(light, light_now) != light_now) {
+    if (reconstructs != Reconstructs()) {
+        reconstructs = !reconstructs;
         ready = false;
     }
     if (!ready || last_output_size != output_size) {
         last_output_size = output_size;
         scheduler.Finish();
         reset = true;
-        ready = backend->Resize(scheduler.CommandBuffer(), render_size, output_size, light);
+        SetJitterFor(static_cast<float>(output_size.height) /
+                     static_cast<float>(render_size.height));
+        ready = backend->Resize(scheduler.CommandBuffer(), render_size, output_size, reconstructs);
         if (!ready) {
             LOG_ERROR(Render_Vulkan, "The upscaler does not work from {}x{} to {}x{}",
                       render_size.width, render_size.height, output_size.width, output_size.height);
@@ -611,7 +611,7 @@ vk::ImageView Upscaler::Upscale(const UpscalerImage& scene, vk::Format view_form
 
     const std::array images{output.image.image};
     Barrier(Layout::eUndefined, Layout::eGeneral, images);
-    const bool uses_guides = has_guides && light == Light::Noisy;
+    const bool uses_guides = has_guides && reconstructs;
     reset |= uses_guides != had_guides; // Each has a memory of its own.
     had_guides = uses_guides;
     std::array<vk::Image, 1> linear_colors;

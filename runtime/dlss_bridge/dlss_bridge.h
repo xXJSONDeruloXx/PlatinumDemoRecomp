@@ -62,18 +62,11 @@ typedef struct DlssBridgeFrame {
 /* All functions return 0 on success and an NGX error otherwise. */
 typedef uint32_t (*PFN_DlssBridgeVersion)(void);
 typedef uint32_t (*PFN_DlssBridgeStart)(const DlssBridgeDevice* device);
-/* What the light in the picture is like. */
-enum {
-    DlssBridgeCalm,      /* As the game makes it. */
-    DlssBridgeFlickering, /* Traced and filtered, but some noise is left. */
-    DlssBridgeNoisy,     /* Not even filtered, for Ray Reconstruction. */
-};
-
 /* Whether there is Ray Reconstruction. */
 typedef uint32_t (*PFN_DlssBridgeCanReconstruct)(void);
 typedef uint32_t (*PFN_DlssBridgeResize)(VkCommandBuffer commands, uint32_t render_width,
                                          uint32_t render_height, uint32_t output_width,
-                                         uint32_t output_height, int light);
+                                         uint32_t output_height, int reconstructs);
 typedef uint32_t (*PFN_DlssBridgeEvaluate)(VkCommandBuffer commands, const DlssBridgeFrame* frame);
 typedef void (*PFN_DlssBridgeStop)(void);
 

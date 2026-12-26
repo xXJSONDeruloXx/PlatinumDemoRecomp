@@ -95,12 +95,9 @@ public:
     }
 
     bool Resize(vk::CommandBuffer cmdbuf, vk::Extent2D render, vk::Extent2D output,
-                Light light) override {
+                bool reconstructs) override {
         const u32 error =
-            resize(cmdbuf, render.width, render.height, output.width, output.height,
-                   light == Light::Noisy        ? DlssBridgeNoisy
-                   : light == Light::Flickering ? DlssBridgeFlickering
-                                                : DlssBridgeCalm);
+            resize(cmdbuf, render.width, render.height, output.width, output.height, reconstructs);
         if (error) {
             LOG_ERROR(Render_Vulkan, "DLSS cannot start, error {:#x}", error);
         }

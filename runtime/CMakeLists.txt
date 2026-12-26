@@ -247,7 +247,7 @@ set(EMULATOR_VERSION_PATCH "1")
 
 # The version of the port. tools/package.py checks that a release has it.
 set(PORT_VERSION_MAJOR "0")
-set(PORT_VERSION_MINOR "2")
+set(PORT_VERSION_MINOR "3")
 set(PORT_VERSION_PATCH "0")
 # Stored shaders are only good for the version of the translator that made them.
 file(GLOB_RECURSE TRANSLATOR_SOURCES CONFIGURE_DEPENDS
@@ -985,6 +985,8 @@ set(COMMON src/common/logging/classes.cpp
            src/port/menu_flow_patch.cpp
            src/port/menu_flow_patch.h
            src/port/intro_patch.cpp
+           src/port/jitter_patch.cpp
+           src/port/jitter_patch.h
            src/port/intro_patch.h
            src/port/guest_detour.h
            src/port/pedal_patch.cpp
