@@ -212,6 +212,36 @@ std::string Instance::GetDriverVersionName() {
     return GetReadableVersion(version);
 }
 
+void Instance::ReportFault() const {
+    if (!device_fault) {
+        return;
+    }
+    vk::DeviceFaultCountsEXT counts;
+    if (device->getFaultInfoEXT(&counts, nullptr) != vk::Result::eSuccess) {
+        return;
+    }
+    counts.vendorBinarySize = 0;
+    std::vector<vk::DeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+    std::vector<vk::DeviceFaultVendorInfoEXT> details(counts.vendorInfoCount);
+    vk::DeviceFaultInfoEXT info;
+    info.pAddressInfos = addresses.data();
+    info.pVendorInfos = details.data();
+    const auto result = device->getFaultInfoEXT(&counts, &info);
+    if (result != vk::Result::eSuccess && result != vk::Result::eIncomplete) {
+        return;
+    }
+    LOG_CRITICAL(Render_Vulkan, "The device was lost: {}", info.description.data());
+    for (const auto& address : std::span{addresses}.first(counts.addressInfoCount)) {
+        LOG_CRITICAL(Render_Vulkan, "{} at {:#x}, give or take {:#x}",
+                     vk::to_string(address.addressType), address.reportedAddress,
+                     address.addressPrecision);
+    }
+    for (const auto& detail : std::span{details}.first(counts.vendorInfoCount)) {
+        LOG_CRITICAL(Render_Vulkan, "{} ({:#x}, {:#x})", detail.description.data(),
+                     detail.vendorFaultCode, detail.vendorFaultData);
+    }
+}
+
 bool Instance::CreateDevice() {
     const vk::StructureChain feature_chain = physical_device.getFeatures2<
         vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
@@ -223,7 +253,7 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR,
         vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
         vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR,
-        vk::PhysicalDeviceTransformFeedbackFeaturesEXT>();
+        vk::PhysicalDeviceTransformFeedbackFeaturesEXT, vk::PhysicalDeviceFaultFeaturesEXT>();
     features = feature_chain.get().features;
 
     const vk::StructureChain properties_chain = physical_device.getProperties2<
@@ -339,6 +369,8 @@ bool Instance::CreateDevice() {
             ray_tracing &= add_extension(extension);
         }
     }
+    device_fault = feature_chain.get<vk::PhysicalDeviceFaultFeaturesEXT>().deviceFault &&
+                   add_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
     shader_stencil_export = add_extension(VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
     image_load_store_lod = add_extension(VK_AMD_SHADER_IMAGE_LOAD_STORE_LOD_EXTENSION_NAME);
     amd_gcn_shader = add_extension(VK_AMD_GCN_SHADER_EXTENSION_NAME);
@@ -583,6 +615,9 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceTransformFeedbackFeaturesEXT{
             .transformFeedback = true,
         },
+        vk::PhysicalDeviceFaultFeaturesEXT{
+            .deviceFault = true,
+        },
     };
 
     if (!custom_border_color) {
@@ -636,6 +671,9 @@ bool Instance::CreateDevice() {
     }
     if (!shader_clock) {
         device_chain.unlink<vk::PhysicalDeviceShaderClockFeaturesKHR>();
+    }
+    if (!device_fault) {
+        device_chain.unlink<vk::PhysicalDeviceFaultFeaturesEXT>();
     }
     if (!ray_tracing) {
         device_chain.unlink<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();

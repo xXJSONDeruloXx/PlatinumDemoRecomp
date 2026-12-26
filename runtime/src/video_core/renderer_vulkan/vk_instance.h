@@ -43,6 +43,9 @@ public:
         return physical_device;
     }
 
+    /// Logs what the driver knows about why the device was lost.
+    void ReportFault() const;
+
     /// Returns the Vulkan device
     vk::Device GetDevice() const {
         return *device;
@@ -543,6 +546,7 @@ private:
     bool list_restart{};
     bool provoking_vertex{};
     bool ray_tracing{};
+    bool device_fault{};
     bool shader_stencil_export{};
     bool image_load_store_lod{};
     bool amd_gcn_shader{};
