@@ -37,6 +37,7 @@ namespace Port {
 namespace {
 
 std::atomic_bool is_open{};
+std::atomic_bool ray_tracing_switched{}; ///< By its key, and the player wasn't told yet.
 /// The button of the controller that the player is choosing a key for.
 std::atomic<const char*> choosing_key_for{};
 SDL_Window* window{};
@@ -101,6 +102,7 @@ public:
             DrawFrameRate();
         }
         DrawHint(display);
+        DrawRayTracingNotice();
         if (is_open != was_open) {
             was_open = is_open;
             if (was_open) {
@@ -157,6 +159,19 @@ private:
         ImGui::GetForegroundDrawList()->AddText(
             {24 * unit, display.y - 56 * unit},
             IM_COL32(255, 255, 255, static_cast<int>(200 * alpha)), text.c_str());
+        ImGui::PopFont();
+    }
+
+    void DrawRayTracingNotice() {
+        if (ray_tracing_switched.exchange(false)) {
+            notice_end = ImGui::GetTime() + 2.0;
+        }
+        if (ImGui::GetTime() >= notice_end || is_open) {
+            return;
+        }
+        Font(26);
+        Shadowed(ImGui::GetForegroundDrawList(), {16 * unit, 44 * unit}, Bright,
+                 GetSettings().ray_tracing ? "Ray tracing: on" : "Ray tracing: off");
         ImGui::PopFont();
     }
 
@@ -535,8 +550,15 @@ private:
         DrawDlssDownload();
 
         Toggle("Ray tracing", settings.ray_tracing,
-               "Traces the shadow of the sun and the soft shade in corners instead of drawing "
-               "them. Outdoors only. Needs a graphics card with ray tracing.");
+               "Traces light in place of the game's own tricks. Outdoors only. Needs a graphics "
+               "card with ray tracing. F9 does the same.");
+        if (settings.ray_tracing) {
+            const std::vector<std::string> levels{"Off", "Low", "Medium", "High", "Ultra"};
+            Choice("Traced sun shadows", settings.ray_traced_shadows, levels,
+                   "Sharp at your feet and softer further away. Higher levels have less noise.");
+            Choice("Traced ambient occlusion", settings.ray_traced_occlusion, levels,
+                   "The soft shade in corners and under things. Higher levels have less noise.");
+        }
 
         static constexpr std::array levels{1, 2, 4, 8, 16};
         int level = static_cast<int>(std::ranges::lower_bound(levels, settings.anisotropy) -
@@ -675,6 +697,7 @@ private:
 
     int tab = Picture;
     bool was_open{};
+    double notice_end{};
     bool focus_first{};
     bool first_row{};
     int row_count{};
@@ -727,7 +750,7 @@ static bool ChooseKey(const SDL_Event& event) {
         return event.type == SDL_EVENT_KEY_DOWN;
     }
     choosing_key_for = nullptr;
-    if (key != "escape" && key != "f1") {
+    if (key != "escape" && key != "f1" && key != "f9") {
         Controls::SetKey(button, key);
     }
     return true;
@@ -752,6 +775,12 @@ bool Menu::HandleEvent(SDL_Event& event) {
     case SDL_EVENT_KEY_DOWN:
         if (event.key.key == SDLK_F1 && !event.key.repeat) {
             return toggle();
+        }
+        if (event.key.key == SDLK_F9 && !event.key.repeat && !is_open) {
+            GetSettings().ray_tracing = !GetSettings().ray_tracing;
+            ray_tracing_switched = true;
+            SaveSettings();
+            return true;
         }
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {

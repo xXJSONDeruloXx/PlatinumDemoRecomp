@@ -3,7 +3,16 @@
 How rays light the demo, how that works without the game knowing about it, and what could come next.
 
 **Status:** the shadow of the sun and ambient occlusion are traced when *Ray tracing* is on in the Picture tab of the
-settings. It is off by default. Reflections, bounced light and path tracing are designs.
+settings, or after pressing F9 in the game. It is off by default. Reflections, bounced light and path tracing are
+designs.
+
+Each kind has a level of its own, which is the number of rays for each pixel:
+
+| Level | Off | Low | Medium | High | Ultra |
+|---|---|---|---|---|---|
+| Rays | The game's own | 1 | 2 | 4 | 8 |
+
+More rays mean less noise, and less that the filter has to smooth away.
 
 | The game's own | Traced |
 |---|---|
@@ -48,8 +57,8 @@ frame:
 2. **Build.** The triangles of each map become an acceleration structure (`VK_KHR_acceleration_structure`).
 3. **Place.** The sun has no perspective, so a plain matrix leads from its view back to the world. The game has it in the
    constants of its shadow pass, and each structure is placed with it.
-4. **Trace.** [`ray_tracing.comp`](../runtime/src/video_core/host_shaders/ray_tracing.comp) sends four rays to the sun and
-   four around the surface for each pixel (`VK_KHR_ray_query`).
+4. **Trace.** [`ray_tracing.comp`](../runtime/src/video_core/host_shaders/ray_tracing.comp) sends rays to the sun and
+   around the surface for each pixel (`VK_KHR_ray_query`), four of each unless you choose another level.
 5. **Hand over.** The filtered result goes into the images that the game's passes would have written. The rest of the
    frame uses them as usual.
 

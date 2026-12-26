@@ -24,7 +24,21 @@ struct Settings {
     };
     int upscaler = UpscalerAuto;
 
-    bool ray_tracing = false; ///< Traces the shadow of the sun and ambient occlusion.
+    bool ray_tracing = false; ///< Traces what the levels below ask for.
+    enum RayLevel {
+        RaysOff, ///< Leaves it to the game.
+        RaysLow,
+        RaysMedium,
+        RaysHigh,
+        RaysUltra,
+    };
+    int ray_traced_shadows = RaysHigh;   ///< Of the sun.
+    int ray_traced_occlusion = RaysHigh; ///< The soft shade in corners.
+
+    /// Rays for each pixel at a level.
+    static constexpr int NumRays(int level) {
+        return level == RaysOff ? 0 : 1 << (level - 1);
+    }
 
     // Display. These can change while playing.
     bool fullscreen = true;

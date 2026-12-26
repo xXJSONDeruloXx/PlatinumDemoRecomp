@@ -169,7 +169,7 @@ void main() {
     }
 
     float light = 0.0;
-    if (dot(normal, sun.xyz) > 0.0) {
+    if (counts.y > 0 && dot(normal, sun.xyz) > 0.0) {
         const mat3 basis = Basis(sun.xyz);
         for (int i = 0; i < counts.y; ++i) {
             const float angle = 2.0 * Pi * Random();

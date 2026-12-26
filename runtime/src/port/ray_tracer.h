@@ -72,8 +72,10 @@ public:
     explicit RayTracer(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler);
     ~RayTracer();
 
-    /// Follows the settings.
+    /// Follows the settings. Without any kind of rays there is nothing to capture either.
     bool IsEnabled() const;
+    bool TracesShadows() const;
+    bool TracesOcclusion() const;
 
     /// Forgets the geometry of a cascade. The game is about to draw it anew.
     void StartCascade(u32 cascade);

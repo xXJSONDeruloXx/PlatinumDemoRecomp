@@ -13,8 +13,9 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
 - **Any resolution and shape**, ultrawide included, with a render scale from 25 % to 200 %
 - **An interface that fits ultrawide**: in the corners of the screen, or centred as on a 16:9 one
 - **DLSS and FSR** in place of the game's own antialiasing, or that one if you prefer it
-- **Ray traced shadows and ambient occlusion**, if you like: shadows of the sun that get softer with distance, and corners
-  that darken by what is really there. [How it works](docs/ray-tracing.md)
+- **Ray traced shadows and ambient occlusion**, if you like, each with levels of its own: shadows of the sun that get
+  softer with distance, and corners that darken by what is really there. F9 switches between the game's look and rays
+  while you play. [How it works](docs/ray-tracing.md)
 - **Frame rates up to 360 FPS**, with the game at its normal speed
 - **Mouse and keyboard**: the mouse turns the camera directly instead of pretending to be a stick, all keys can be
   changed, and names can be typed
@@ -80,6 +81,7 @@ settings offer to download it from NVIDIA. Until then FSR is used.
 | Pause | Esc | Menu | Options |
 | Touchpad button | Tab | View | Touchpad |
 | Settings of the port | F1 | View and Menu | Share and Options |
+| Ray tracing on or off | F9 | | |
 
 ## How it works
 
@@ -90,8 +92,9 @@ graphics commands and shaders to Vulkan.
 **That runtime is [shadPS4](https://github.com/shadps4-emu/shadPS4).** This project is a version of it that is made for
 one game, and wouldn't exist without the work of its authors. On top of it come:
 
-- changes to the game's code while it loads: resolution, aspect ratio, interface, frame rate, camera, vehicles, and a
-  fix for a fault of the demo itself that could leave it on a black screen when a logo was skipped
+- changes to the game's code while it loads: resolution, aspect ratio, interface, frame rate, camera, vehicles, and
+  fixes for faults of the demo itself: a black screen when a logo was skipped, and plants that were missing or in the
+  wrong place for a single frame, the more often the higher the frame rate
 - DLSS and FSR, fed with the game's own motion, depth and camera jitter
 - fixes to the runtime for wrong pictures, flicker and crashes that this game showed
 - the settings menu, button prompts, mouse input and key bindings

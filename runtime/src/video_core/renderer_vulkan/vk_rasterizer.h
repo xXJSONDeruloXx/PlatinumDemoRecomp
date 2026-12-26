@@ -146,6 +146,9 @@ private:
     void BindVertexBuffers(const GraphicsPipeline* pipeline);
     void BindIndexBuffer(u32 index_offset = 0, bool is_indirect = false);
 
+    /// The layout of the depth target of this draw. It may be bound as a texture too.
+    vk::ImageLayout DepthTargetLayout(const VideoCore::Image& image) const;
+
     void ResetBindings(bool is_compute);
 
     void FlushPeriodically();

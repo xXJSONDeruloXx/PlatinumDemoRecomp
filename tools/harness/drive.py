@@ -52,7 +52,7 @@ PAD_BUTTONS = {name: 0x100 + i for i, name in enumerate(
 PAD_AXES = {name: 0x200 + i for i, name in enumerate(("lx", "ly", "rx", "ry", "lt", "rt"))}
 BUTTONS = {"lmb": 1, "mmb": 2, "rmb": 3}
 VK = {"enter": 0x0D, "esc": 0x1B, "space": 0x20, "tab": 0x09, "backspace": 0x08, "shift": 0x10, "lshift": 0x10, "lctrl": 0x11,
-      "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "insert": 0x2D, "f1": 0x70, "f10": 0x79, "f12": 0x7B}
+      "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "insert": 0x2D, "f1": 0x70, "f9": 0x78, "f10": 0x79, "f12": 0x7B}
 EXTENDED = {"left", "up", "right", "down", "insert"}
 
 

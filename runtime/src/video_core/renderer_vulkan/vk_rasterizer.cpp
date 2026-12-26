@@ -694,8 +694,13 @@ bool Rasterizer::ApplyRayTracer(const GraphicsPipeline* pipeline) {
                                             });
     };
     scheduler.EndRendering();
+    if (ray_tracer.TracesOcclusion()) {
+        put(ray_tracer.OcclusionImage(), occlusion_id);
+    }
+    if (!ray_tracer.TracesShadows()) {
+        return false; // The game draws its own.
+    }
     put(ray_tracer.SunImage(), target_id);
-    put(ray_tracer.OcclusionImage(), occlusion_id);
     ResetBindings(false);
     return true;
 }
@@ -843,6 +848,23 @@ void Rasterizer::BindIndexBuffer(u32 index_offset, bool is_indirect) {
     } else {
         cmdbuf.bindIndexBuffer(index_buffer, buffer_offset, index_type);
     }
+}
+
+vk::ImageLayout Rasterizer::DepthTargetLayout(const VideoCore::Image& image) const {
+    const bool has_stencil = image.info.props.has_stencil;
+    if (db_desc.desc.view_info.is_storage) { // Depth is written.
+        if (image.binding.is_bound) {        // And read as a texture in the same draw.
+            return vk::ImageLayout::eGeneral;
+        }
+        return has_stencil ? vk::ImageLayout::eDepthStencilAttachmentOptimal
+                           : vk::ImageLayout::eDepthAttachmentOptimal;
+    }
+    // Stencil writes can be enabled while depth writes are off.
+    if (has_stencil && liverpool->regs.depth_control.stencil_enable) {
+        return vk::ImageLayout::eDepthReadOnlyStencilAttachmentOptimal;
+    }
+    return has_stencil ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
+                       : vk::ImageLayout::eDepthReadOnlyOptimal;
 }
 
 void Rasterizer::ResetBindings(bool is_compute) {
@@ -1336,9 +1358,10 @@ void Rasterizer::BindTextures(u32 num_images) {
                         vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
                         desc.view_info.range);
                 } else {
-                    const auto new_layout = image.info.props.is_depth
-                                                ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
-                                                : vk::ImageLayout::eShaderReadOnlyOptimal;
+                    const auto new_layout =
+                        !image.info.props.is_depth ? vk::ImageLayout::eShaderReadOnlyOptimal
+                        : binding.is_target        ? DepthTargetLayout(image)
+                                                   : vk::ImageLayout::eDepthStencilReadOnlyOptimal;
                     needs_barrier |= runtime.Transit(
                         &image, new_layout, vk::PipelineStageFlagBits2::eAllCommands,
                         vk::AccessFlagBits2::eShaderRead, desc.view_info.range);
@@ -1455,18 +1478,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         texture_cache.TouchMeta(htile_address, slice, false);
         ASSERT(desc.view_info.range.extent.levels == 1 && image.IsRegistered());
 
-        const bool has_stencil = image.info.props.has_stencil;
-        // Stencil writes can be enabled while depth writes are off.
-        const bool stencil_write =
-            has_stencil && regs.depth_control.stencil_enable && !desc.view_info.is_storage;
-        const auto new_layout = desc.view_info.is_storage
-                                    ? has_stencil ? vk::ImageLayout::eDepthStencilAttachmentOptimal
-                                                  : vk::ImageLayout::eDepthAttachmentOptimal
-                                : stencil_write
-                                    ? vk::ImageLayout::eDepthReadOnlyStencilAttachmentOptimal
-                                : has_stencil ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
-                                              : vk::ImageLayout::eDepthReadOnlyOptimal;
-        needs_barrier |= runtime.Transit(&image, new_layout,
+        needs_barrier |= runtime.Transit(&image, DepthTargetLayout(image),
                                          vk::PipelineStageFlagBits2::eEarlyFragmentTests |
                                              vk::PipelineStageFlagBits2::eLateFragmentTests,
                                          vk::AccessFlagBits2::eDepthStencilAttachmentWrite |

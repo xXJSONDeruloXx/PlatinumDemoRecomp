@@ -182,8 +182,17 @@ RayTracer::RayTracer(const Vulkan::Instance& instance_, Vulkan::Scheduler& sched
 
 RayTracer::~RayTracer() = default;
 
+bool RayTracer::TracesShadows() const {
+    return GetSettings().ray_traced_shadows != Settings::RaysOff;
+}
+
+bool RayTracer::TracesOcclusion() const {
+    return GetSettings().ray_traced_occlusion != Settings::RaysOff;
+}
+
 bool RayTracer::IsEnabled() const {
-    return GetSettings().ray_tracing && instance.IsRayTracingSupported() &&
+    return GetSettings().ray_tracing && (TracesShadows() || TracesOcclusion()) &&
+           instance.IsRayTracingSupported() &&
            instance.IsVertexInputDynamicState();
 }
 
@@ -688,7 +697,8 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
     while (num_cascades < static_cast<s32>(MaxCascades) && cascades[num_cascades].is_drawn) {
         ++num_cascades;
     }
-    values.counts = {num_cascades, 4, 4, 0};
+    values.counts = {num_cascades, Settings::NumRays(GetSettings().ray_traced_shadows),
+                     Settings::NumRays(GetSettings().ray_traced_occlusion), 0};
     values.occlusion = {1.5f, 0.01f, 0.002f, 0.0f};
 
     const auto cmdbuf = scheduler.CommandBuffer();
