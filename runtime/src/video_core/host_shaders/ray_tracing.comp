@@ -939,23 +939,25 @@ void main() {
     const vec3 position = WorldPosition(full, depth);
     const vec3 normal = Normal(full);
     const float distance = length(position - eye.xyz);
-    const float mask = texelFetch(mask_image, ivec2(place * vec2(textureSize(mask_image, 0))), 0).x;
     float share = 1.0;
     float spread = 0.0;
     if (far != 0.0) {
         // Without the water it is further.
+        const float water =
+            texelFetch(mask_image, ivec2(place * vec2(textureSize(mask_image, 0))), 0).x;
         const float along = abs(dot(view_depth.xyz, position) + view_depth.w);
-        if (abs(mask * far) < along * 1.0005) {
+        if (abs(water * far) < along * 1.0005) {
             return;
         }
     } else {
-        // The rules of the game.
+        // The rule of the game. Its other one, only where something on the screen was found to be
+        // mirrored, isn't for rays: they also find what is beside the picture.
         const float roughness = texelFetch(normal_image, full, 0).w;
         share = clamp(2.0 - 8.0 * roughness, 0.0, 1.0);
         spread = roughness * roughness;
         if (path.x != 0) {
             share = 1.0;
-        } else if (mask < 0.195 || share == 0.0) {
+        } else if (share == 0.0) {
             return;
         }
     }
