@@ -54,6 +54,7 @@ add_host_shader(ray_tracing.comp ray_tracing_spatial_comp SPATIAL=1)
 add_host_shader(ray_tracing.comp ray_tracing_learn_comp LEARN=1)
 add_host_shader(ray_tracing.comp ray_tracing_reflect_comp REFLECT=1)
 add_host_shader(ray_tracing.comp ray_tracing_add_comp ADD=1)
+add_host_shader(ray_tracing.comp ray_tracing_lamps_comp LAMPS=1)
 add_host_shader(ray_tracing.comp ray_tracing_place_comp PLACE=1)
 
 foreach(BPP IN ITEMS 8 16 32 64 96 128)

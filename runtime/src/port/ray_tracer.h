@@ -24,7 +24,8 @@ class Scheduler;
 
 namespace Port {
 
-/// Traces the shadow of the sun, ambient occlusion and reflections in place of the game's own.
+/// Traces the shadows of the sun and the lamps, ambient occlusion, reflections and bounced light in
+/// place of the game's own.
 ///
 /// The geometry comes from the draws into the game's shadow map. It is drawn anew in every frame,
 /// for three areas around the camera of growing size, and holds everything that stands between them
@@ -39,7 +40,13 @@ namespace Port {
 /// The positions don't tell what a mesh looks like, which reflections and bounced light need. But
 /// whatever is on the screen has been lit by the game already. So its color is kept for each
 /// triangle, and that is what a ray sees of it when it no longer is on the screen. The same mesh has
-/// the same indices in every frame, and that is how it is found again.
+/// the same indices in every frame, and that is how it is found again. Grass and ferns are put
+/// together anew by the GPU in each frame, and are found by where they are.
+///
+/// The color of the material and how much it glows are kept as well. With path tracing, everything
+/// that a ray hits is lit there and then. The materials that are seen directly stay those of the
+/// game: it gets the light of the surroundings, the shadows and what is mirrored from the rays, and
+/// does the rest as usual.
 ///
 /// A few objects cast no shadow, like the crystals, or are too far away for it. These come from the
 /// draws into the picture. They are kept once they have stood still for some frames, because the
@@ -54,6 +61,10 @@ public:
     static constexpr u64 WaterReflectionPass = 0x923701f1;
     static constexpr u64 AmbientPass = 0x672ccef4; ///< Light of the surroundings, from probes.
     static constexpr u64 SunPass = 0xa56a2760;     ///< Light of the sun.
+    static constexpr u64 AmbientReflectionPass = 0x168f4026;
+    static constexpr u64 LampMaskPass = 0xb021fe0d; ///< Comes before all others that read lamps.
+    static constexpr u64 LampPass = 0x7f99f393;     ///< Light of the lamps that shine to all sides.
+    static constexpr u64 SpotLampPass = 0x1cb6ef5a; ///< Light of the others.
 
     static constexpr u32 MaxCascades = 4;
 
@@ -84,6 +95,8 @@ public:
     };
 
     struct SurfaceImages {
+        vk::DescriptorImageInfo depth;
+        vk::DescriptorImageInfo normal;
         vk::DescriptorImageInfo albedo;
         vk::DescriptorImageInfo material;
         vk::DescriptorImageInfo game; ///< What the light is added to.
@@ -120,6 +133,7 @@ public:
     bool TracesOcclusion() const;
     bool TracesReflections() const;
     bool TracesBounces() const;
+    bool TracesPaths() const;
 
     /// Tells that the game is about to draw a layer of a shadow map. The game often moves its maps
     /// in memory, so which of them is the one of the sun is known for sure only in Trace. Until then
@@ -134,6 +148,9 @@ public:
     /// Has to come before the first pass of a picture that uses the results.
     void StartPicture() {
         has_scene = false;
+        has_surface = false;
+        glow_picture.is_new = false;
+        before_lamps.is_new = false;
     }
 
     /// Tells how a cascade is seen: to the screen from the view, and to that from the world.
@@ -169,8 +186,20 @@ public:
     /// of Trace. Returns the result in the general layout, or nothing when there is none.
     vk::Image Reflect(const ReflectionImages& images);
 
-    /// Adds the light that bounced off something in the last call of Trace. Returns the same.
+    /// Has to come before a pass that adds light to the picture.
+    void KeepPicture(vk::Image picture, vk::Extent2D size, vk::Format format);
+
+    /// Adds the light that bounced off something in the last call of Trace, and learns the light of
+    /// the surroundings. Returns the same.
     vk::Image AddBounces(const SurfaceImages& images);
+
+    /// Takes away the light of the lamps that something is in the way of. Returns the same.
+    vk::Image ShadeLamps(const vk::DescriptorImageInfo& game, vk::Extent2D size);
+
+    /// Takes over the lamps of the game, which it has in view space. Those that shine to all sides
+    /// and the others come one after the other, the latter in time for the next frame.
+    void SetLamps(std::span<const float> values, bool are_spots,
+                  const std::array<float, 16>& to_view);
 
     /// The results. They are in the general layout.
     vk::Image SunImage() const {
@@ -179,6 +208,13 @@ public:
     /// What the game lights the picture with. Colors that were seen in another light are kept
     /// relative to that. Only the GPU knows the exposure.
     void SetLight(const std::array<float, 3>& sun, vk::Buffer exposure, vk::DeviceSize offset);
+
+    /// What the game reflects where nothing else is, and what it multiplies that with. Has to be
+    /// given anew for every frame.
+    void SetSky(const vk::DescriptorImageInfo& cube, const std::array<float, 3>& color) {
+        sky_image = cube;
+        sky_color = color;
+    }
 
     /// The same picture in another format. It is in the general layout until the next one.
     vk::Image Convert(vk::Image from, vk::Extent2D size, vk::Format format);
@@ -263,6 +299,7 @@ private:
     void CreatePipelines();
     void CreateImage(OwnImage& own, vk::Extent2D size, vk::Format format, const char* name);
     void CreateImages(vk::Extent2D size, bool has_bounces);
+    void AddTo(vk::Pipeline pipeline, std::span<const vk::WriteDescriptorSet> writes);
     u32 FindColors(u64 mesh, u32 num_triangles);
     void StartCascade(u32 cascade);
     vk::Pipeline CapturePipeline(const Vulkan::GraphicsPipeline& pipeline,
@@ -308,9 +345,26 @@ private:
     std::optional<VideoCore::UniqueBuffer> mesh_lists;
     std::vector<u32> mesh_list;
     std::optional<VideoCore::UniqueBuffer> colors;
+    std::optional<VideoCore::UniqueBuffer> lamps_buffer;
     std::unordered_map<u64, u32> mesh_colors;
     u32 num_colors{};
     bool has_learned{};
+
+    struct Lamp {
+        std::array<float, 4> place; ///< And its size.
+        std::array<float, 4> color; ///< And how far it reaches.
+        std::array<float, 4> more;  ///< How it fades, radius, whether it has shadows, cone.
+        std::array<float, 4> direction;
+    };
+    struct Lamps {
+        std::vector<Lamp> list;
+        u32 frame{};
+    };
+    std::array<Lamps, 2> lamps; ///< The spots come last.
+
+    vk::DescriptorImageInfo sky_image{};
+    std::array<float, 3> sky_color{};
+    vk::UniqueSampler sampler;
 
     vk::UniqueDescriptorSetLayout set_layout;
     vk::UniquePipelineLayout layout;
@@ -320,13 +374,25 @@ private:
     vk::UniquePipeline learn_pipeline;
     vk::UniquePipeline reflect_pipeline;
     vk::UniquePipeline add_pipeline;
+    vk::UniquePipeline lamps_pipeline;
     vk::UniquePipeline place_pipeline;
 
     vk::Extent2D size{};
     bool has_bounces{};
     std::array<Signal, 2> history;
     std::array<Signal, 2> work;
-    OwnImage lit_image; ///< With the bounced light.
+    OwnImage lit_image; ///< With the bounced light, or without that of hidden lamps.
+
+    struct KeptPicture {
+        OwnImage own;
+        vk::Extent2D size;
+        vk::Format format;
+        bool is_new{}; ///< Whether it is of this frame.
+    };
+    KeptPicture glow_picture; ///< What glows, before there is any light.
+    KeptPicture before_lamps;
+    SurfaceImages surface{};
+    bool has_surface{};
 
     struct Converted {
         OwnImage own;

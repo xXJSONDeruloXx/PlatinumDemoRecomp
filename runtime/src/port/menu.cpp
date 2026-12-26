@@ -550,18 +550,25 @@ private:
         DrawDlssDownload();
 
         Toggle("Ray tracing", settings.ray_tracing,
-               "Traces light in place of the game's own tricks. Outdoors only. Needs a graphics "
-               "card with ray tracing. F9 does the same.");
+               "Traces light in place of the game's own tricks. Needs a graphics card with ray "
+               "tracing. F9 does the same.");
+        const std::vector<std::string> ray_levels{"Off", "Low", "Medium", "High", "Ultra"};
         if (settings.ray_tracing) {
-            const std::vector<std::string> levels{"Off", "Low", "Medium", "High", "Ultra"};
-            Choice("Traced sun shadows", settings.ray_traced_shadows, levels,
-                   "Sharp at your feet and softer further away. Higher levels have less noise.");
-            Choice("Traced ambient occlusion", settings.ray_traced_occlusion, levels,
+            Choice("Path tracing", settings.path_tracing, ray_levels,
+                   "Follows light all the way: from the sun, the sky and the lamps, off one thing "
+                   "onto the next. Takes the place of the settings below. Higher levels follow it "
+                   "for longer. For very fast graphics cards.");
+        }
+        if (settings.ray_tracing && settings.path_tracing == Settings::RaysOff) {
+            Choice("Traced shadows", settings.ray_traced_shadows, ray_levels,
+                   "Of the sun and the lamps. Sharp at your feet and softer further away. Higher "
+                   "levels have less noise.");
+            Choice("Traced ambient occlusion", settings.ray_traced_occlusion, ray_levels,
                    "The soft shade in corners and under things. Higher levels have less noise.");
-            Choice("Traced reflections", settings.ray_traced_reflections, levels,
+            Choice("Traced reflections", settings.ray_traced_reflections, ray_levels,
                    "Water and wet ground also mirror what is not on the screen. Higher levels have "
                    "less noise.");
-            Choice("Traced bounced light", settings.ray_traced_bounces, levels,
+            Choice("Traced bounced light", settings.ray_traced_bounces, ray_levels,
                    "What the sun shines on lights up what is around it, in its own color. Includes "
                    "ambient occlusion.");
         }

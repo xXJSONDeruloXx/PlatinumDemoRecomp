@@ -137,6 +137,9 @@ private:
     /// Traces rays where the game would draw the shadow of the sun. Returns true when that replaced
     /// this draw.
     bool ApplyRayTracer(const GraphicsPipeline* pipeline);
+    void ShowLamps(const Shader::Info& fragment, u32 index, bool are_spots);
+    void KeepPicture();
+    void KeepSky(const Shader::Info& fragment);
 
     /// Adds what isn't on the screen to the reflections that this draw has made.
     void ApplyTracedReflections(const GraphicsPipeline* pipeline, const RenderState& state);
@@ -199,6 +202,12 @@ private:
     std::optional<u64> sun_shadow_map{}; ///< The uid of the image.
     VideoCore::ImageId sun_shadow_map_id{};
     vk::DescriptorImageInfo sun_shadow_map_info{};
+    struct Sky {
+        VideoCore::ImageId id{};
+        u64 uid{};
+        vk::DescriptorImageInfo info{};
+        std::array<float, 3> color{};
+    } sky;
     const bool host_markers_enabled;
     const bool guest_markers_enabled;
     const u32 submit_draw_interval;

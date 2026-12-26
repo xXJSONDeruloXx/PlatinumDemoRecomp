@@ -696,11 +696,28 @@ void Rasterizer::ShowToRays(const GraphicsPipeline* pipeline, u32 index_offset,
 bool Rasterizer::ApplyRayTracer(const GraphicsPipeline* pipeline) {
     using Port::RayTracer;
     const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
-    if (!fragment ||
-        (fragment->pgm_hash != RayTracer::OcclusionPass &&
-         fragment->pgm_hash != RayTracer::OcclusionUpsamplePass &&
-         fragment->pgm_hash != RayTracer::SunShadowPass) ||
-        !ray_tracer.IsEnabled()) {
+    if (!fragment || !ray_tracer.IsEnabled()) {
+        return false;
+    }
+    switch (fragment->pgm_hash) {
+    case RayTracer::LampMaskPass:
+        ShowLamps(*fragment, 2, false);
+        return false;
+    case RayTracer::SpotLampPass:
+        ShowLamps(*fragment, 2, true);
+        [[fallthrough]];
+    case RayTracer::LampPass:
+    case RayTracer::AmbientPass:
+        KeepPicture();
+        return false;
+    case RayTracer::AmbientReflectionPass:
+        KeepSky(*fragment);
+        return false;
+    case RayTracer::OcclusionPass:
+    case RayTracer::OcclusionUpsamplePass:
+    case RayTracer::SunShadowPass:
+        break;
+    default:
         return false;
     }
     if (fragment->pgm_hash == RayTracer::OcclusionUpsamplePass) {
@@ -745,6 +762,15 @@ bool Rasterizer::ApplyRayTracer(const GraphicsPipeline* pipeline) {
     read(*vertex, constants.vertex);
     const auto& bounds = liverpool->regs.viewports[0];
     constants.viewport = {bounds.xscale, bounds.xoffset, bounds.yscale, bounds.yoffset};
+
+    const bool has_sky = sky.id && texture_cache.GetImage(sky.id).IsRegistered() &&
+                         texture_cache.GetImage(sky.id).image_uid == sky.uid;
+    if (has_sky) {
+        runtime.Transit(&texture_cache.GetImage(sky.id), sky.info.imageLayout,
+                        vk::PipelineStageFlagBits2::eComputeShader,
+                        vk::AccessFlagBits2::eShaderRead);
+    }
+    ray_tracer.SetSky(has_sky ? sky.info : vk::DescriptorImageInfo{}, sky.color);
 
     // Clears the target if that is due, so that nothing clears it later.
     runtime.FlushBarriers();
@@ -799,6 +825,60 @@ bool Rasterizer::ApplyRayTracer(const GraphicsPipeline* pipeline) {
     put(ray_tracer.SunImage(), target_id);
     ResetBindings(false);
     return true;
+}
+
+void Rasterizer::ShowLamps(const Shader::Info& fragment, u32 index, bool are_spots) {
+    if (fragment.buffers.size() <= index) {
+        return;
+    }
+    const auto buffer = fragment.buffers[index].GetSharp(fragment);
+    if (buffer.base_address) {
+        ray_tracer.SetLamps({std::bit_cast<const float*>(buffer.base_address),
+                             buffer.GetSize() / sizeof(float)},
+                            are_spots, world_to_view);
+    }
+}
+
+/// Takes note of what the game reflects where it knows of nothing better, for the next frame.
+void Rasterizer::KeepSky(const Shader::Info& fragment) {
+    constexpr u32 CubeImage = 8;
+    constexpr u32 ColorBuffer = 5;
+    sky.id = {};
+    const auto& images = stage_image_writes.front();
+    if (images.num_set_writes <= CubeImage || fragment.buffers.size() <= ColorBuffer) {
+        return;
+    }
+    u32 binding = images.first_image_binding;
+    for (u32 i = 0; i < CubeImage; ++i) {
+        binding += set_writes[images.first_set_write + i].descriptorCount;
+    }
+    const auto id = image_bindings[binding].image_id;
+    const auto buffer = fragment.buffers[ColorBuffer].GetSharp(fragment);
+    std::array<float, 4> color;
+    if (!id || !buffer.base_address || buffer.GetSize() < sizeof(color)) {
+        return;
+    }
+    std::memcpy(color.data(), std::bit_cast<const void*>(buffer.base_address), sizeof(color));
+    sky = {
+        .id = id,
+        .uid = texture_cache.GetImage(id).image_uid,
+        .info = *set_writes[images.first_set_write + CubeImage].pImageInfo,
+        .color{color[0] * color[3], color[1] * color[3], color[2] * color[3]},
+    };
+}
+
+/// Lets the ray tracer have the picture as it is before the draw.
+void Rasterizer::KeepPicture() {
+    if (!cb_descs[0].image_id) {
+        return;
+    }
+    scheduler.EndRendering();
+    auto& target = texture_cache.GetImage(cb_descs[0].image_id);
+    runtime.Transit(&target, vk::ImageLayout::eTransferSrcOptimal,
+                    vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferRead);
+    runtime.FlushBarriers();
+    ray_tracer.KeepPicture(target.GetImage(), {target.info.size.width, target.info.size.height},
+                           target.backing->image.image_ci.format);
 }
 
 void Rasterizer::ApplyTracedReflections(const GraphicsPipeline* pipeline,
@@ -860,8 +940,10 @@ void Rasterizer::ApplyTracedReflections(const GraphicsPipeline* pipeline,
 void Rasterizer::ApplyBouncedLight(const GraphicsPipeline* pipeline, const RenderState& state) {
     using Port::RayTracer;
     const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
-    if (!fragment || fragment->pgm_hash != RayTracer::AmbientPass || !ray_tracer.IsEnabled() ||
-        !ray_tracer.TracesBounces() || !cb_descs[0].image_id) {
+    if (!fragment || !ray_tracer.IsEnabled() || !cb_descs[0].image_id ||
+        (fragment->pgm_hash != RayTracer::AmbientPass &&
+         fragment->pgm_hash != RayTracer::LampPass &&
+         fragment->pgm_hash != RayTracer::SpotLampPass)) {
         return;
     }
     const auto& images = stage_image_writes.front();
@@ -873,15 +955,21 @@ void Rasterizer::ApplyBouncedLight(const GraphicsPipeline* pipeline, const Rende
     runtime.Transit(&target, vk::ImageLayout::eShaderReadOnlyOptimal,
                     vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderRead);
     runtime.FlushBarriers();
-    const auto lit = ray_tracer.AddBounces({
-        .albedo = info(2),
-        .material = info(3),
-        .game{
-            .imageView = state.color_attachments[0].image_view,
-            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
-        },
-        .size{target.info.size.width, target.info.size.height},
-    });
+    const vk::DescriptorImageInfo game{
+        .imageView = state.color_attachments[0].image_view,
+        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+    };
+    const vk::Extent2D size{target.info.size.width, target.info.size.height};
+    const auto lit = fragment->pgm_hash == RayTracer::AmbientPass
+                         ? ray_tracer.AddBounces({
+                               .depth = info(0),
+                               .normal = info(1),
+                               .albedo = info(2),
+                               .material = info(3),
+                               .game = game,
+                               .size = size,
+                           })
+                         : ray_tracer.ShadeLamps(game, size);
     if (lit) {
         ReplaceTarget(lit);
     }

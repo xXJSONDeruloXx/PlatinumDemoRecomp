@@ -253,6 +253,7 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR,
         vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
         vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR,
+        vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR,
         vk::PhysicalDeviceTransformFeedbackFeaturesEXT, vk::PhysicalDeviceFaultFeaturesEXT>();
     features = feature_chain.get().features;
 
@@ -359,12 +360,15 @@ bool Instance::CreateDevice() {
         feature_chain.get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>()
             .accelerationStructure &&
         feature_chain.get<vk::PhysicalDeviceRayQueryFeaturesKHR>().rayQuery &&
+        feature_chain.get<vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR>()
+            .rayTracingPositionFetch &&
         feature_chain.get<vk::PhysicalDeviceTransformFeedbackFeaturesEXT>().transformFeedback &&
         feature_chain.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress;
     if (ray_tracing) {
         for (const char* const extension : {VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
                                             VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
                                             VK_KHR_RAY_QUERY_EXTENSION_NAME,
+                                            VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME,
                                             VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME}) {
             ray_tracing &= add_extension(extension);
         }
@@ -612,6 +616,9 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceRayQueryFeaturesKHR{
             .rayQuery = true,
         },
+        vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR{
+            .rayTracingPositionFetch = true,
+        },
         vk::PhysicalDeviceTransformFeedbackFeaturesEXT{
             .transformFeedback = true,
         },
@@ -678,6 +685,7 @@ bool Instance::CreateDevice() {
     if (!ray_tracing) {
         device_chain.unlink<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
         device_chain.unlink<vk::PhysicalDeviceRayQueryFeaturesKHR>();
+        device_chain.unlink<vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR>();
         device_chain.unlink<vk::PhysicalDeviceTransformFeedbackFeaturesEXT>();
     }
 

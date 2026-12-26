@@ -10,6 +10,7 @@
 #include "port/ray_tracer.h"
 #include "port/settings.h"
 #include "video_core/host_shaders/ray_tracing_add_comp.h"
+#include "video_core/host_shaders/ray_tracing_lamps_comp.h"
 #include "video_core/host_shaders/ray_tracing_learn_comp.h"
 #include "video_core/host_shaders/ray_tracing_place_comp.h"
 #include "video_core/host_shaders/ray_tracing_reflect_comp.h"
@@ -36,9 +37,13 @@ constexpr u32 VertexSize = 16;
 constexpr u32 FirstCapacity = 3 * 256 * 1024;
 constexpr u32 LastCapacity = 3 * 8 * 1024 * 1024;
 constexpr u32 MaxColors = 8 * 1024 * 1024;
-constexpr u32 LightWords = 4; ///< In front of the colors.
+constexpr u32 NumColorKinds = 3; ///< As lit, of the material, and what glows.
+constexpr u32 NumCells = 256 * 1024;
+constexpr u32 LightWords = 8; ///< In front of the colors.
+constexpr u32 ColorWords = LightWords + NumColorKinds * MaxColors + 2 * NumCells;
 constexpr u32 MaxMeshList = 64 * 1024;
-constexpr u32 NumBindings = 19;
+constexpr u32 MaxLamps = 512;
+constexpr u32 NumBindings = 24;
 
 constexpr u32 MaxObjects = 1000; ///< What isn't in the shadow map. All fit in one buffer update.
 constexpr u32 MaxObjectVertices = 3 * 3 * 1024 * 1024;
@@ -65,6 +70,8 @@ struct alignas(16) Constants {
     std::array<s32, 4> counts;
     std::array<float, 4> occlusion;
     std::array<float, 16> to_screen;
+    std::array<s32, 4> path;
+    std::array<float, 4> sky;
 };
 
 struct Step {
@@ -88,9 +95,12 @@ constexpr vk::DescriptorType BindingType(u32 binding) {
         return vk::DescriptorType::eUniformBuffer;
     case 11:
     case 12:
+    case 19:
         return vk::DescriptorType::eStorageBuffer;
+    case 23:
+        return vk::DescriptorType::eCombinedImageSampler;
     default:
-        return (binding >= 6 && binding <= 10) || binding >= 16
+        return (binding >= 6 && binding <= 10) || (binding >= 16 && binding <= 18)
                    ? vk::DescriptorType::eStorageImage
                    : vk::DescriptorType::eSampledImage;
     }
@@ -187,6 +197,15 @@ Matrix ToShadow(const RayTracer::GameConstants& game) {
     return Multiply(result, ToMatrix(game.to_view));
 }
 
+vk::WriteDescriptorSet WriteImage(u32 binding, const vk::DescriptorImageInfo& info) {
+    return {
+        .dstBinding = binding,
+        .descriptorCount = 1,
+        .descriptorType = BindingType(binding),
+        .pImageInfo = &info,
+    };
+}
+
 /// Makes the vertex shader write its position into a buffer. Returns nothing when it can't.
 std::vector<u32> WithTransformFeedback(const std::vector<u32>& code) {
     constexpr u32 OpEntryPoint = 15, OpExecutionMode = 16, OpCapability = 17, OpDecorate = 71;
@@ -236,8 +255,12 @@ RayTracer::RayTracer(const Vulkan::Instance& instance_, Vulkan::Scheduler& sched
 
 RayTracer::~RayTracer() = default;
 
+bool RayTracer::TracesPaths() const {
+    return GetSettings().path_tracing != Settings::RaysOff;
+}
+
 bool RayTracer::TracesShadows() const {
-    return GetSettings().ray_traced_shadows != Settings::RaysOff;
+    return GetSettings().ray_traced_shadows != Settings::RaysOff || TracesPaths();
 }
 
 bool RayTracer::TracesOcclusion() const {
@@ -245,11 +268,11 @@ bool RayTracer::TracesOcclusion() const {
 }
 
 bool RayTracer::TracesReflections() const {
-    return GetSettings().ray_traced_reflections != Settings::RaysOff;
+    return GetSettings().ray_traced_reflections != Settings::RaysOff || TracesPaths();
 }
 
 bool RayTracer::TracesBounces() const {
-    return GetSettings().ray_traced_bounces != Settings::RaysOff;
+    return GetSettings().ray_traced_bounces != Settings::RaysOff || TracesPaths();
 }
 
 bool RayTracer::IsEnabled() const {
@@ -326,14 +349,29 @@ void RayTracer::CreatePipelines() {
     learn_pipeline = create(RAY_TRACING_LEARN_COMP);
     reflect_pipeline = create(RAY_TRACING_REFLECT_COMP);
     add_pipeline = create(RAY_TRACING_ADD_COMP);
+    lamps_pipeline = create(RAY_TRACING_LAMPS_COMP);
     place_pipeline = create(RAY_TRACING_PLACE_COMP);
 
     mesh_lists = MakeBuffer(MaxMeshList * sizeof(u32),
                             BufferUsage::eTransferDst | BufferUsage::eStorageBuffer,
                             MemoryType::DeviceLocal);
-    colors = MakeBuffer(vk::DeviceSize{LightWords + MaxColors} * sizeof(u32),
+    colors = MakeBuffer(vk::DeviceSize{ColorWords} * sizeof(u32),
                         BufferUsage::eTransferDst | BufferUsage::eStorageBuffer,
                         MemoryType::DeviceLocal);
+    scheduler.CommandBuffer().fillBuffer(colors->buffer, 0, vk::WholeSize, 0);
+    num_colors = 1;
+    sampler = Check<"create ray tracing sampler">(device.createSamplerUnique({
+        .magFilter = vk::Filter::eLinear,
+        .minFilter = vk::Filter::eLinear,
+        .mipmapMode = vk::SamplerMipmapMode::eLinear,
+        .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeW = vk::SamplerAddressMode::eClampToEdge,
+        .maxLod = vk::LodClampNone,
+    }));
+    lamps_buffer = MakeBuffer(MaxLamps * sizeof(Lamp),
+                              BufferUsage::eTransferDst | BufferUsage::eStorageBuffer,
+                              MemoryType::DeviceLocal);
 
     counters = MakeBuffer(sizeof(u32) * MaxCascades,
                           BufferUsage::eTransformFeedbackCounterBufferEXT |
@@ -369,8 +407,8 @@ void RayTracer::CreateImage(OwnImage& own, vk::Extent2D extent, vk::Format forma
         .mipLevels = 1,
         .arrayLayers = 1,
         .samples = vk::SampleCountFlagBits::e1,
-        .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferSrc |
-                 vk::ImageUsageFlagBits::eTransferDst,
+        .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
+                 vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst,
         .initialLayout = vk::ImageLayout::eUndefined,
     });
     Vulkan::SetObjectName(device, own.image.image, name);
@@ -413,7 +451,7 @@ void RayTracer::CreateImages(vk::Extent2D size_, bool has_bounces_) {
         CreateImage(signal.main, size, format, "Ray tracing work");
         CreateImage(signal.bounces, bounces_size, format, "Bounced light work");
     }
-    CreateImage(lit_image, bounces_size, format, "Picture with bounced light");
+    CreateImage(lit_image, size, format, "Picture with traced light");
     CreateImage(sun_image, size, vk::Format::eR8Unorm, "Traced sun shadow");
     CreateImage(occlusion_image, size, vk::Format::eR8Unorm, "Traced occlusion");
 }
@@ -784,7 +822,10 @@ void RayTracer::Build(Structure& structure, vk::AccelerationStructureTypeKHR typ
     const auto device = instance.GetDevice();
     vk::AccelerationStructureBuildGeometryInfoKHR info{
         .type = type,
-        .flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild,
+        .flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild |
+                 (type == vk::AccelerationStructureTypeKHR::eBottomLevel
+                      ? vk::BuildAccelerationStructureFlagBitsKHR::eAllowDataAccess
+                      : vk::BuildAccelerationStructureFlagsKHR{}),
         .mode = vk::BuildAccelerationStructureModeKHR::eBuild,
         .geometryCount = static_cast<u32>(geometries.size()),
         .pGeometries = geometries.data(),
@@ -840,7 +881,7 @@ bool RayTracer::BuildStructures(const GameConstants& constants) {
 
     std::vector<vk::AccelerationStructureInstanceKHR> placed;
     placed.reserve(MaxCascades + MaxObjects);
-    mesh_list.assign(2 * NumKinds * MaxCascades + MaxObjects, 0);
+    mesh_list.assign(3 * NumKinds * MaxCascades + MaxObjects, 0);
     for (u32 i = 0; i < MaxCascades; ++i) {
         auto& cascade = cascades[i];
         if (!cascade.is_drawn) {
@@ -870,8 +911,9 @@ bool RayTracer::BuildStructures(const GameConstants& constants) {
             };
             geometry.ranges[geometry.count] = {.primitiveCount = count};
             const auto& meshes = cascade.meshes[kind];
+            const u32 list = 3 * (NumKinds * i + geometry.count);
+            mesh_list[list + 2] = kind;
             if (mesh_list.size() + 2 * meshes.size() <= MaxMeshList) {
-                const u32 list = 2 * (NumKinds * i + geometry.count);
                 mesh_list[list] = static_cast<u32>(mesh_list.size());
                 mesh_list[list + 1] = static_cast<u32>(meshes.size());
                 for (const auto& mesh : meshes) {
@@ -947,7 +989,7 @@ bool RayTracer::BuildStructures(const GameConstants& constants) {
         instance_.accelerationStructureReference =
             instance.GetDevice().getAccelerationStructureAddressKHR(
                 {.accelerationStructure = *object.structure.handle});
-        mesh_list[2 * NumKinds * MaxCascades + num_objects] =
+        mesh_list[3 * NumKinds * MaxCascades + num_objects] =
             FindColors(object.colors_key, object.num_vertices / 3);
         ++num_objects;
     }
@@ -1020,8 +1062,10 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
     if (!trace_pipeline) {
         CreatePipelines();
     }
-    if (size != images.size || has_bounces != TracesBounces()) {
-        CreateImages(images.size, TracesBounces());
+    // The shadows of the lamps are next to the bounced light.
+    if (const bool has_second = TracesBounces() || TracesShadows();
+        size != images.size || has_bounces != has_second) {
+        CreateImages(images.size, has_second);
     }
     Barrier();
     if (shadow_map != images.shadow_map_address) {
@@ -1105,10 +1149,31 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
     values.size = {static_cast<s32>(size.width), static_cast<s32>(size.height),
                    static_cast<s32>(frame), starts_over};
     const auto& settings = GetSettings();
-    values.counts = {static_cast<s32>(drawn), Settings::NumRays(settings.ray_traced_shadows),
-                     std::max(Settings::NumRays(settings.ray_traced_occlusion),
-                              Settings::NumRays(settings.ray_traced_bounces)),
+    const int path_rays = Settings::NumPathRays(settings.path_tracing);
+    values.counts = {static_cast<s32>(drawn),
+                     path_rays ? path_rays : Settings::NumRays(settings.ray_traced_shadows),
+                     path_rays ? path_rays
+                               : std::max(Settings::NumRays(settings.ray_traced_occlusion),
+                                          Settings::NumRays(settings.ray_traced_bounces)),
                      has_bounces};
+
+    std::vector<Lamp> all_lamps;
+    for (const auto& kind : lamps) {
+        if (kind.frame + 1 >= frame) {
+            const auto room = std::min<std::size_t>(MaxLamps - all_lamps.size(), kind.list.size());
+            all_lamps.insert(all_lamps.end(), kind.list.begin(), kind.list.begin() + room);
+        }
+    }
+    values.path = {Settings::NumPathBounces(settings.path_tracing),
+                   static_cast<s32>(all_lamps.size()), TracesShadows() && !all_lamps.empty(),
+                   TracesBounces()};
+    // Something has to be bound even when there is none.
+    const bool has_sky = static_cast<bool>(sky_image.imageView);
+    if (!has_sky) {
+        sky_image = images.shadow_map;
+    }
+    sky_image.sampler = *sampler;
+    values.sky = {sky_color[0], sky_color[1], sky_color[2], has_sky ? 1.0f : 0.0f};
     values.occlusion = {1.5f, 0.01f, 0.002f, 6.0f};
     if (const auto to_screen = Invert(to_world)) {
         std::ranges::copy(*to_screen, values.to_screen.begin());
@@ -1116,6 +1181,10 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
 
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.updateBuffer(constants_buffer->buffer, 0, sizeof(values), &values);
+    if (!all_lamps.empty()) {
+        cmdbuf.updateBuffer(lamps_buffer->buffer, 0, all_lamps.size() * sizeof(Lamp),
+                            all_lamps.data());
+    }
     Barrier();
 
     const auto dispatch = [&](vk::Pipeline pipeline, const Signal& from, const Signal& to,
@@ -1146,22 +1215,24 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
                                      .range = sizeof(Constants)},
             vk::DescriptorBufferInfo{.buffer = mesh_lists->buffer, .range = vk::WholeSize},
             vk::DescriptorBufferInfo{.buffer = colors->buffer, .range = vk::WholeSize},
+            vk::DescriptorBufferInfo{.buffer = lamps_buffer->buffer, .range = vk::WholeSize},
         };
         boost::container::static_vector<vk::WriteDescriptorSet, NumBindings> writes;
         for (u32 i = 0; i < NumBindings; ++i) {
-            if (i >= 13 && i <= 15) {
+            if ((i >= 13 && i <= 15) || (i >= 20 && i <= 22)) {
                 continue; // For the other shaders.
             }
-            const bool is_buffer = i == 5 || i == 11 || i == 12;
+            const bool is_buffer = i == 5 || i == 11 || i == 12 || i == 19;
             writes.push_back({
                 .pNext = i == 0 ? &structure : nullptr,
                 .dstBinding = i,
                 .descriptorCount = 1,
                 .descriptorType = BindingType(i),
                 .pImageInfo = i == 0 || is_buffer ? nullptr
+                              : i == 23           ? &sky_image
                               : i >= 16           ? &bounces[i - 16]
                                                   : &infos[i],
-                .pBufferInfo = is_buffer ? &buffers[i == 5 ? 0 : i - 10] : nullptr,
+                .pBufferInfo = is_buffer ? &buffers[i == 5 ? 0 : i == 19 ? 3 : i - 10] : nullptr,
             });
         }
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
@@ -1189,7 +1260,7 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
 }
 
 vk::Image RayTracer::Reflect(const ReflectionImages& images) {
-    if (!has_scene) {
+    if (!has_scene || !has_surface || !glow_picture.is_new) {
         return {};
     }
     scheduler.EndRendering();
@@ -1200,7 +1271,7 @@ vk::Image RayTracer::Reflect(const ReflectionImages& images) {
         reflection_sizes[which] = images.size;
     }
     const auto cmdbuf = scheduler.CommandBuffer();
-    if (num_colors == 0 || num_colors >= MaxColors) {
+    if (num_colors >= MaxColors) {
         // The lists of this frame still have the old places, which are fine again in the next.
         cmdbuf.fillBuffer(colors->buffer, 0, vk::WholeSize, 0);
         mesh_colors.clear();
@@ -1223,6 +1294,11 @@ vk::Image RayTracer::Reflect(const ReflectionImages& images) {
         vk::DescriptorBufferInfo{.buffer = constants_buffer->buffer, .range = sizeof(Constants)},
         vk::DescriptorBufferInfo{.buffer = mesh_lists->buffer, .range = vk::WholeSize},
         vk::DescriptorBufferInfo{.buffer = colors->buffer, .range = vk::WholeSize},
+        vk::DescriptorBufferInfo{.buffer = lamps_buffer->buffer, .range = vk::WholeSize},
+    };
+    const vk::DescriptorImageInfo glow{
+        .imageView = *glow_picture.own.view,
+        .imageLayout = vk::ImageLayout::eGeneral,
     };
     boost::container::static_vector<vk::WriteDescriptorSet, NumBindings> writes;
     const auto add = [&](u32 binding, const vk::DescriptorImageInfo* image,
@@ -1247,9 +1323,16 @@ vk::Image RayTracer::Reflect(const ReflectionImages& images) {
     add(13, &images.lit, nullptr);
     add(14, &images.game, nullptr);
     add(15, &images.mask, nullptr);
+    add(19, nullptr, &buffers[3]);
+    add(20, &surface.albedo, nullptr);
+    add(21, &surface.material, nullptr);
+    add(22, &glow, nullptr);
+    add(23, &sky_image, nullptr);
+    const auto& settings = GetSettings();
     const Step step{
         .far_distance = images.far_distance,
-        .num_rays = Settings::NumRays(GetSettings().ray_traced_reflections),
+        .num_rays = TracesPaths() ? Settings::NumPathRays(settings.path_tracing)
+                                  : Settings::NumRays(settings.ray_traced_reflections),
     };
     const auto dispatch = [&](vk::Pipeline pipeline, vk::Extent2D pixels, u32 block) {
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
@@ -1322,12 +1405,36 @@ vk::Image RayTracer::Convert(vk::Image from, vk::Extent2D extent, vk::Format for
     return it->own.image.image;
 }
 
-vk::Image RayTracer::AddBounces(const SurfaceImages& images) {
-    if (!has_scene || !has_bounces || images.size != size) {
-        return {};
+void RayTracer::KeepPicture(vk::Image picture, vk::Extent2D extent, vk::Format format) {
+    // The first one of a frame has only what glows.
+    auto& kept = glow_picture.is_new ? before_lamps : glow_picture;
+    if (!has_scene) {
+        return;
     }
     scheduler.EndRendering();
+    if (!kept.own.image.image || kept.size != extent || kept.format != format) {
+        CreateImage(kept.own, extent, format, "Kept picture");
+        kept.size = extent;
+        kept.format = format;
+    }
     Barrier();
+    constexpr vk::ImageSubresourceLayers layers{
+        .aspectMask = vk::ImageAspectFlagBits::eColor,
+        .layerCount = 1,
+    };
+    scheduler.CommandBuffer().copyImage(picture, vk::ImageLayout::eTransferSrcOptimal,
+                                        kept.own.image.image, vk::ImageLayout::eGeneral,
+                                        vk::ImageCopy{
+                                            .srcSubresource = layers,
+                                            .dstSubresource = layers,
+                                            .extent{extent.width, extent.height, 1},
+                                        });
+    Barrier();
+    kept.is_new = true;
+}
+
+/// Runs a shader that makes a new picture of that of the game. The writes may lack the result.
+void RayTracer::AddTo(vk::Pipeline pipeline, std::span<const vk::WriteDescriptorSet> writes) {
     const vk::DescriptorBufferInfo constants{
         .buffer = constants_buffer->buffer,
         .range = sizeof(Constants),
@@ -1336,35 +1443,119 @@ vk::Image RayTracer::AddBounces(const SurfaceImages& images) {
         .imageView = *lit_image.view,
         .imageLayout = vk::ImageLayout::eGeneral,
     };
+    const vk::DescriptorImageInfo traced{
+        .imageView = *work[1].main.view,
+        .imageLayout = vk::ImageLayout::eGeneral,
+    };
     const vk::DescriptorImageInfo bounces{
         .imageView = *work[0].bounces.view,
         .imageLayout = vk::ImageLayout::eGeneral,
     };
-    const auto image = [](u32 binding, const vk::DescriptorImageInfo& info) {
-        return vk::WriteDescriptorSet{
-            .dstBinding = binding,
-            .descriptorCount = 1,
-            .descriptorType = BindingType(binding),
-            .pImageInfo = &info,
-        };
-    };
-    const std::array writes{
-        vk::WriteDescriptorSet{
-            .dstBinding = 5,
-            .descriptorCount = 1,
-            .descriptorType = BindingType(5),
-            .pBufferInfo = &constants,
-        },
-        image(7, result),       image(13, images.albedo),
-        image(14, images.game), image(15, images.material),
-        image(16, bounces),
-    };
+    boost::container::static_vector<vk::WriteDescriptorSet, NumBindings> all(writes.begin(),
+                                                                             writes.end());
+    all.push_back({
+        .dstBinding = 5,
+        .descriptorCount = 1,
+        .descriptorType = BindingType(5),
+        .pBufferInfo = &constants,
+    });
+    all.push_back(WriteImage(6, traced));
+    all.push_back(WriteImage(7, result));
+    all.push_back(WriteImage(16, bounces));
+    scheduler.EndRendering();
+    Barrier();
     const auto cmdbuf = scheduler.CommandBuffer();
-    cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *add_pipeline);
-    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *layout, 0, writes);
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
+    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *layout, 0, all);
     cmdbuf.dispatch((size.width + 7) / 8, (size.height + 7) / 8, 1);
     Barrier();
+}
+
+vk::Image RayTracer::AddBounces(const SurfaceImages& images) {
+    if (!has_scene || !glow_picture.is_new || images.size != size) {
+        return {};
+    }
+    surface = images;
+    has_surface = true;
+    if (!TracesBounces()) {
+        return {};
+    }
+    const vk::DescriptorBufferInfo all_colors{.buffer = colors->buffer, .range = vk::WholeSize};
+    const vk::DescriptorImageInfo glow{
+        .imageView = *glow_picture.own.view,
+        .imageLayout = vk::ImageLayout::eGeneral,
+    };
+    AddTo(*add_pipeline, std::array{
+                             WriteImage(1, images.depth),
+                             WriteImage(2, images.normal),
+                             vk::WriteDescriptorSet{
+                                 .dstBinding = 12,
+                                 .descriptorCount = 1,
+                                 .descriptorType = BindingType(12),
+                                 .pBufferInfo = &all_colors,
+                             },
+                             WriteImage(14, images.game),
+                             WriteImage(20, images.albedo),
+                             WriteImage(21, images.material),
+                             WriteImage(22, glow),
+                         });
     return lit_image.image.image;
+}
+
+vk::Image RayTracer::ShadeLamps(const vk::DescriptorImageInfo& game, vk::Extent2D extent) {
+    if (!has_scene || !TracesShadows() || !before_lamps.is_new || extent != size) {
+        return {};
+    }
+    const vk::DescriptorImageInfo before{
+        .imageView = *before_lamps.own.view,
+        .imageLayout = vk::ImageLayout::eGeneral,
+    };
+    AddTo(*lamps_pipeline, std::array{WriteImage(14, game), WriteImage(22, before)});
+    return lit_image.image.image;
+}
+
+void RayTracer::SetLamps(std::span<const float> values, bool are_spots,
+                         const std::array<float, 16>& to_view) {
+    auto& kind = lamps[are_spots];
+    kind.list.clear();
+    kind.frame = frame;
+    const auto from_view = Invert(ToMatrix(to_view));
+    if (!from_view) {
+        return;
+    }
+    const auto to_world = [&](std::span<const float, 3> value, double w) {
+        std::array<float, 3> result;
+        for (std::size_t r = 0; r < 3; ++r) {
+            result[r] = static_cast<float>((*from_view)[r] * value[0] +
+                                           (*from_view)[4 + r] * value[1] +
+                                           (*from_view)[8 + r] * value[2] + (*from_view)[12 + r] * w);
+        }
+        return result;
+    };
+    const std::size_t stride = are_spots ? 24 : 44;
+    for (; values.size() >= stride; values = values.subspan(stride)) {
+        const auto place = to_world(values.first<3>(), 1.0);
+        const float range = values[7];
+        const float brightness = std::max({values[4], values[5], values[6]});
+        // The sparks that fly around light only what they nearly touch.
+        if (!(range > 0.5f) || !(brightness > 0.0f) || !std::isfinite(brightness * place[0])) {
+            continue;
+        }
+        Lamp lamp{
+            .place{place[0], place[1], place[2], values[3]},
+            .color{values[4], values[5], values[6], range},
+            .more{values[11], values[are_spots ? 21 : 40], 1.0f, 0.0f},
+        };
+        if (std::hypot(values[0], values[1], values[2]) < 0.5f) {
+            lamp.more[2] = 0.0f; // It moves with the camera to brighten things up.
+        }
+        if (are_spots) {
+            const auto direction = to_world(values.subspan<16, 3>(), 0.0);
+            lamp.direction = {direction[0], direction[1], direction[2], values[20]};
+            lamp.more[3] = values[19];
+        }
+        kind.list.push_back(lamp);
+    }
 }
 
 } // namespace Port

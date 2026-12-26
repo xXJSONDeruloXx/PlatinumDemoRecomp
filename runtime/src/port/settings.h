@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <string>
 
@@ -36,10 +37,17 @@ struct Settings {
     int ray_traced_occlusion = RaysHigh;   ///< The soft shade in corners.
     int ray_traced_reflections = RaysHigh; ///< In water, and in what is wet or polished.
     int ray_traced_bounces = RaysHigh;     ///< Light that surfaces throw on others. Brings occlusion.
+    int path_tracing = RaysOff;            ///< Takes the place of all four levels.
 
     /// Rays for each pixel at a level.
     static constexpr int NumRays(int level) {
         return level == RaysOff ? 0 : 1 << (level - 1);
+    }
+    static constexpr int NumPathRays(int level) {
+        return std::array{0, 1, 1, 2, 4}[level];
+    }
+    static constexpr int NumPathBounces(int level) {
+        return std::array{0, 1, 2, 3, 4}[level];
     }
 
     // Display. These can change while playing.
