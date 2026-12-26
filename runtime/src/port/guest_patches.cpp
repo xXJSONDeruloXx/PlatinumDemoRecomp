@@ -18,6 +18,7 @@
 #include "port/guest_patches.h"
 #include "port/hud_patch.h"
 #include "port/interface_patch.h"
+#include "port/intro_patch.h"
 #include "port/menu_flow_patch.h"
 #include "port/motion_sound_patch.h"
 #include "port/pedal_patch.h"
@@ -214,7 +215,7 @@ bool IsKnownVersion(const Patcher& patcher) {
         !patcher.HoldsValue(FindMode, FindModeOriginal) || !IsKnownInterface(patcher) ||
         !IsKnownHud(patcher) ||
         !IsKnownCamera(patcher) || !IsKnownPedals(patcher) || !IsKnownMenuFlow(patcher) ||
-        !Chapters::IsKnown(patcher) ||
+        !IsKnownIntro(patcher) || !Chapters::IsKnown(patcher) ||
         !IsKnownSignals(patcher) || !IsKnownMotionSound(patcher) ||
         !patcher.HoldsValue(LoadPoolSize + 1, OriginalPoolSize) ||
         !std::ranges::all_of(PoolBlockMasks, is_original) ||
@@ -292,8 +293,10 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
     ScaleInterface(patcher, output);
     MoveHud(patcher, output);
     AttachMouseToCamera(patcher);
+    ApplyFieldOfView(patcher);
     AttachKeysToPedals(patcher);
     KeepMenusGoing(patcher);
+    SkipIntros(patcher);
     Chapters::Patch(patcher);
     KeepSignalNumbers(patcher);
     KeepMotionSounds(patcher);

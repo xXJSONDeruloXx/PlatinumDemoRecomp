@@ -68,6 +68,14 @@ struct Settings {
 
     bool show_fps = false;
 
+    enum IntroKind {
+        PlayIntros,
+        SkipLogos,           ///< The warning and the logo before the title.
+        SkipLogosAndOpening, ///< And the scene before the forest.
+    };
+    int skip_intros = PlayIntros;
+    int field_of_view = 100; ///< In percent of what the game chooses, when the player has control.
+
     /// Where the game's interface goes in a picture that isn't 16:9.
     enum HudKind {
         HudAtEdges, ///< At the edges and in the corners of the picture.

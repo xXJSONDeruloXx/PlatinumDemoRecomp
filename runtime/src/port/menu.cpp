@@ -620,6 +620,11 @@ private:
                "Off has the least delay but tears. On waits for the monitor. Fast shows the "
                "newest finished picture without tearing.");
 
+        Slider("Field of view", settings.field_of_view, 80, 150, 5,
+               fmt::format("{} %", settings.field_of_view),
+               "How much the camera behind the player sees. Scenes keep the view they were made "
+               "with.");
+
         static constexpr std::array rates{30,  40,  50,  60,  72,  75,  90,  100,
                                           120, 144, 165, 180, 200, 240, 300, 360};
         int rate = static_cast<int>(std::ranges::lower_bound(rates, settings.fps_limit) -
@@ -676,6 +681,10 @@ private:
         if (Button("Resume", "Close this menu.")) {
             is_open = false;
         }
+        Choice("Intros", GetSettings().skip_intros,
+               {"Play", "Skip the logos", "Skip logos and opening"},
+               "What to skip when the game starts: the warning and the logo, and also the scene "
+               "before the forest.");
         if (Button("Restart the game",
                    "Starts the game again with the settings as they are now. Progress since the "
                    "last save is lost.")) {

@@ -38,6 +38,8 @@ void VisitAll(Self& self, Visitor&& visit) {
     visit("button_icons", self.button_icons);
     visit("last_device", self.last_device);
     visit("show_fps", self.show_fps);
+    visit("skip_intros", self.skip_intros);
+    visit("field_of_view", self.field_of_view);
     visit("hud_position", self.hud_position);
     visit("game_folder", self.game_folder);
 }
@@ -103,6 +105,8 @@ void Settings::Clamp() {
     button_icons = std::clamp<int>(button_icons, IconsAuto, IconsPlayStation);
     last_device = std::clamp(last_device, 0, 2);
     hud_position = std::clamp<int>(hud_position, HudAtEdges, HudCentred);
+    skip_intros = std::clamp<int>(skip_intros, PlayIntros, SkipLogosAndOpening);
+    field_of_view = std::clamp(field_of_view, 80, 150);
     mouse_sensitivity =
         std::isfinite(mouse_sensitivity) ? std::clamp(mouse_sensitivity, 0.05f, 10.0f) : 1.0f;
 }

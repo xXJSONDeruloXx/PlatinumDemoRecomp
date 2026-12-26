@@ -38,7 +38,10 @@ bool IsAiming() {
     return Clock::now() - last_aimed < std::chrono::milliseconds{100};
 }
 
+void* turned_camera{}; ///< The one that the player turns, also when it isn't used right now.
+
 void PS4_SYSV_ABI TurnCamera(void* camera, void* time, Turn* turn) {
+    turned_camera = camera;
     if (IsAiming()) {
         return; // This camera goes on unseen behind the one that aims, which has the mouse.
     }
@@ -140,6 +143,47 @@ struct AimCode : Xbyak::CodeGenerator {
     }
 };
 
+// In each frame the view takes over where the active camera is, and its vertical angle in radians.
+//
+//   df3776  vmovss xmm0, [rsp+a0h]        the angle
+//   df377f  mov rdi, r14                  the camera
+//   df3782  vmovss [r13+1d4h], xmm0       (r13 is the view)
+//   df378b
+constexpr u32 ViewAngle = 0xdf3776;
+constexpr std::array<u8, 21> ViewAngleOriginal{0xc5, 0xfa, 0x10, 0x84, 0x24, 0xa0, 0x00,
+                                               0x00, 0x00, 0x4c, 0x89, 0xf7, 0xc4, 0xc1,
+                                               0x7a, 0x11, 0x85, 0xd4, 0x01, 0x00, 0x00};
+
+/// Only the camera that the player turns changes. Those of the scenes and of the title stay as they
+/// were made.
+float PS4_SYSV_ABI FieldOfView(float angle, void* camera) {
+    if (camera != turned_camera) {
+        return angle;
+    }
+    const float wider = static_cast<float>(GetSettings().field_of_view) / 100.0f;
+    return 2 * std::atan(std::tan(angle / 2) * wider);
+}
+
+struct ViewAngleCode : Xbyak::CodeGenerator {
+    explicit ViewAngleCode(const Patcher& patcher) : CodeGenerator{4096} {
+        vmovss(xmm0, ptr[rsp + 8 + 0xa0]);
+        mov(rdi, r14);
+        sub(rsp, 8);
+        mov(rax, reinterpret_cast<u64>(&FieldOfView));
+        call(rax);
+        add(rsp, 8);
+        vmovss(ptr[r13 + 0x1d4], xmm0);
+        mov(rdi, r14);
+        ret();
+
+        std::array<u8, ViewAngleOriginal.size()> call_it{0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xd0};
+        std::fill(call_it.begin() + 12, call_it.end(), u8{0x90});
+        const auto target = getCode();
+        std::memcpy(&call_it[2], &target, sizeof(target)); // mov rax, target; call rax; nop...
+        patcher.Write(ViewAngle, call_it);
+    }
+};
+
 /// Runs TurnCamera and then the function it was put in front of.
 struct Stub : Xbyak::CodeGenerator {
     Stub(const TurnFunction& function, VAddr address) : CodeGenerator{4096} {
@@ -162,10 +206,14 @@ struct Stub : Xbyak::CodeGenerator {
 } // namespace
 
 bool IsKnownCamera(const Patcher& patcher) {
-    return patcher.Holds(AimBegin, AimOriginal) &&
+    return patcher.Holds(AimBegin, AimOriginal) && patcher.Holds(ViewAngle, ViewAngleOriginal) &&
            std::ranges::all_of(TurnFunctions, [&](const TurnFunction& function) {
                return patcher.Holds(function.address, function.start);
            });
+}
+
+void ApplyFieldOfView(const Patcher& patcher) {
+    static const ViewAngleCode code{patcher};
 }
 
 void AttachMouseToCamera(const Patcher& patcher) {
