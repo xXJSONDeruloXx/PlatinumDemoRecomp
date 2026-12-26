@@ -559,10 +559,9 @@ void RayTracer::CaptureIndirect(const Vulkan::GraphicsPipeline& pipeline,
     target.has_indirect = true;
 }
 
-void RayTracer::Remove(Object& object) {
+void RayTracer::Remove(Object&& object) {
     if (object.structure.handle) {
-        Release(std::move(object.structure.handle));
-        Release(std::move(*object.structure.buffer));
+        forgotten.push_back(std::move(object.structure));
     }
     if (object.positions) {
         Release(std::move(*object.positions));
@@ -644,7 +643,7 @@ void RayTracer::UnmapMemory(VAddr address, u64 size) {
         const bool is_gone = object.num_vertices != 0 && object.indices < address + size &&
                              address < object.indices + object.size_of_indices;
         if (is_gone) {
-            Remove(object);
+            Remove(std::move(object));
         }
         return is_gone;
     });
@@ -667,12 +666,15 @@ void RayTracer::ForgetObjects() {
     for (auto it = objects.begin(); it != objects.end();) {
         auto& object = it->second;
         const bool is_kept = object.num_vertices != 0;
-        const bool is_gone =
-            is_kept ? Fingerprint(object.indices, object.size_of_indices) != object.fingerprint ||
-                          (num_new_objects != 0 && has_moved(object))
-                    : object.last_seen + 2 < frame;
+        // A look at all of the memory in each frame would take longer than it's worth.
+        const bool is_replaced =
+            is_kept && it->first % 16 == frame % 16 &&
+            Fingerprint(object.indices, object.size_of_indices) != object.fingerprint;
+        const bool is_gone = is_kept
+                                 ? is_replaced || (num_new_objects != 0 && has_moved(object))
+                                 : object.last_seen + 2 < frame;
         if (is_gone) {
-            Remove(object);
+            Remove(std::move(object));
             it = objects.erase(it);
         } else {
             ++it;
@@ -689,7 +691,7 @@ void RayTracer::ForgetObjects() {
         };
         const auto oldest = std::ranges::min_element(objects, {}, rank);
         if (rank(*oldest) + 60 < frame) {
-            Remove(oldest->second);
+            Remove(std::move(oldest->second));
             objects.erase(oldest);
         }
     }
@@ -995,9 +997,14 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
         CreateImages(images.size, TracesBounces());
     }
     Barrier();
+    // No more rays go through the scene of the last frame.
+    for (auto& structure : forgotten) {
+        Release(std::move(structure));
+    }
+    forgotten.clear();
+    ForgetObjects();
     const bool can_trace = BuildStructures(game);
     PrepareNextFrame();
-    ForgetObjects();
     previous_casters.swap(casters);
     casters.clear();
 
@@ -1052,7 +1059,7 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
                    values.eye[2] - previous_eye[2]) > 60.0f) {
         // Another place. The structures stay until the GPU is done with this frame.
         for (auto& [key, object] : objects) {
-            Remove(object);
+            Remove(std::move(object));
         }
         objects.clear();
     }

@@ -249,7 +249,7 @@ private:
                 bool resumes, u32 cascade, const Draw& draw);
     void Barrier();
     bool BuildStructures(const GameConstants& constants);
-    void Remove(Object& object);
+    void Remove(Object&& object);
     void ForgetObjects();
     void BuildObjects();
     void Build(Structure& structure, vk::AccelerationStructureTypeKHR type,
@@ -268,6 +268,7 @@ private:
     std::optional<VideoCore::UniqueBuffer> instances;
     std::optional<VideoCore::UniqueBuffer> constants_buffer;
     std::unordered_map<u64, Object> objects;
+    std::vector<Structure> forgotten; ///< The rays of this frame may still go through them.
     std::unordered_set<u64> casters; ///< The meshes that this frame has in the shadow map.
     std::unordered_set<u64> previous_casters;
     u32 num_object_vertices{};
