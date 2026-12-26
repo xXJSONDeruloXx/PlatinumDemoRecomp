@@ -549,9 +549,10 @@ private:
                "DLSS where it works and FSR elsewhere.");
         const bool wants_dlss = settings.upscaler == Settings::UpscalerAuto ||
                                 settings.upscaler == Settings::UpscalerDlss;
-        DrawDlssDownload(IsDlssMissing() && wants_dlss, "Get DLSS from NVIDIA...",
-                         "Your graphics card can use it, but its license doesn't allow this program "
-                         "to bring it along. Until then FSR is used.");
+        DrawDlssDownload(
+            IsDlssMissing() && wants_dlss, "Get DLSS from NVIDIA...",
+            "Your graphics card can use it, but its license doesn't allow this program "
+            "to bring it along. Until then FSR is used.");
 
         Toggle("Ray tracing", settings.ray_tracing,
                "Traces light in place of the game's own tricks. Needs a graphics card with ray "

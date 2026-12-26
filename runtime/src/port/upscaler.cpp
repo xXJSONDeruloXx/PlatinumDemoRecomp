@@ -395,8 +395,7 @@ void Upscaler::Barrier(vk::ImageLayout from, vk::ImageLayout to,
 }
 
 /// The images are in the layouts for reading in shaders and for everything.
-void Upscaler::ConvertColor(vk::ImageView from, vk::ImageView to, vk::Extent2D size,
-                            bool is_back) {
+void Upscaler::ConvertColor(vk::ImageView from, vk::ImageView to, vk::Extent2D size, bool is_back) {
     const vk::DescriptorImageInfo in{
         .imageView = from,
         .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,

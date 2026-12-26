@@ -40,8 +40,7 @@ public:
     explicit Dlss(Library library_) : library{std::move(library_)} {
         version = library.Get<PFN_DlssBridgeVersion>("DlssBridgeVersion");
         start = library.Get<PFN_DlssBridgeStart>("DlssBridgeStart");
-        can_reconstruct =
-            library.Get<PFN_DlssBridgeCanReconstruct>("DlssBridgeCanReconstruct");
+        can_reconstruct = library.Get<PFN_DlssBridgeCanReconstruct>("DlssBridgeCanReconstruct");
         resize = library.Get<PFN_DlssBridgeResize>("DlssBridgeResize");
         evaluate = library.Get<PFN_DlssBridgeEvaluate>("DlssBridgeEvaluate");
         stop = library.Get<PFN_DlssBridgeStop>("DlssBridgeStop");
@@ -97,8 +96,8 @@ public:
 
     bool Resize(vk::CommandBuffer cmdbuf, vk::Extent2D render, vk::Extent2D output,
                 bool reconstructs) override {
-        const u32 error = resize(cmdbuf, render.width, render.height, output.width, output.height,
-                                 reconstructs);
+        const u32 error =
+            resize(cmdbuf, render.width, render.height, output.width, output.height, reconstructs);
         if (error) {
             LOG_ERROR(Render_Vulkan, "DLSS cannot start, error {:#x}", error);
         }
