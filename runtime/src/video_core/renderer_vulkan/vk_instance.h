@@ -43,7 +43,8 @@ public:
         return physical_device;
     }
 
-    /// For when the device was lost. Tells the player, and turns ray tracing off for the next start.
+    /// For when the device was lost. Tells the player, and turns ray tracing off for the next
+    /// start.
     void ReportFault() const;
 
     /// Logs what the driver knows about why the device was lost.

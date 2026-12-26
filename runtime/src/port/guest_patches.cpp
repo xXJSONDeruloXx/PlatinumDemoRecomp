@@ -213,9 +213,8 @@ bool IsKnownVersion(const Patcher& patcher) {
     };
     if (!patcher.HoldsValue(FullHdMode, FullHd) ||
         !patcher.HoldsValue(FindMode, FindModeOriginal) || !IsKnownInterface(patcher) ||
-        !IsKnownHud(patcher) ||
-        !IsKnownCamera(patcher) || !IsKnownPedals(patcher) || !IsKnownMenuFlow(patcher) ||
-        !IsKnownIntro(patcher) || !Chapters::IsKnown(patcher) ||
+        !IsKnownHud(patcher) || !IsKnownCamera(patcher) || !IsKnownPedals(patcher) ||
+        !IsKnownMenuFlow(patcher) || !IsKnownIntro(patcher) || !Chapters::IsKnown(patcher) ||
         !IsKnownSignals(patcher) || !IsKnownMotionSound(patcher) ||
         !patcher.HoldsValue(LoadPoolSize + 1, OriginalPoolSize) ||
         !std::ranges::all_of(PoolBlockMasks, is_original) ||

@@ -39,8 +39,8 @@ namespace Port {
 ///
 /// The positions don't tell what a mesh looks like, which reflections and bounced light need. But
 /// whatever is on the screen has been lit by the game already. So its color is kept for each
-/// triangle, and that is what a ray sees of it when it no longer is on the screen. The same mesh has
-/// the same indices in every frame, and that is how it is found again. Grass and ferns are put
+/// triangle, and that is what a ray sees of it when it no longer is on the screen. The same mesh
+/// has the same indices in every frame, and that is how it is found again. Grass and ferns are put
 /// together anew by the GPU in each frame, and are found by where they are.
 ///
 /// The color of the material and how much it glows are kept as well. With path tracing, everything
@@ -190,8 +190,12 @@ public:
     /// of Trace. Returns the result in the general layout, or nothing when there is none.
     vk::Image Reflect(const ReflectionImages& images);
 
-    /// In a noisy picture the reflections are as large as the scene at once, and take the place of
-    /// what the game makes of the small ones.
+    /// Those of paths, and those in a noisy picture, are as large as the scene at once and take the
+    /// place of what the game makes of the small ones. Its filter would lose the light that only few
+    /// rays find.
+    bool MakesLargeReflections() const {
+        return is_noisy || TracesPaths();
+    }
     vk::Image LargeReflections() const {
         return has_large_reflections && IsEnabled() ? reflections[0].image.image : vk::Image{};
     }
@@ -338,6 +342,7 @@ private:
                std::span<const vk::AccelerationStructureGeometryKHR> geometries,
                std::span<const vk::AccelerationStructureBuildRangeInfoKHR> ranges);
     void PrepareNextFrame();
+    void FilterReflections(const ReflectionImages& images);
 
     const Vulkan::Instance& instance;
     Vulkan::Scheduler& scheduler;
@@ -353,7 +358,7 @@ private:
     std::optional<VideoCore::UniqueBuffer> instances;
     std::optional<VideoCore::UniqueBuffer> constants_buffer;
     std::unordered_map<u64, Object> objects;
-    std::vector<Object> forgotten; ///< The rays of this frame may still go through them.
+    std::vector<Object> forgotten;   ///< The rays of this frame may still go through them.
     std::unordered_set<u64> casters; ///< The meshes that this frame has in the shadow map.
     std::unordered_set<u64> previous_casters;
     u32 num_object_vertices{};
@@ -396,6 +401,7 @@ private:
     vk::UniquePipeline spatial_pipeline;
     vk::UniquePipeline learn_pipeline;
     vk::UniquePipeline reflect_pipeline;
+    vk::UniquePipeline mirrors_pipeline;
     vk::UniquePipeline add_pipeline;
     vk::UniquePipeline lamps_pipeline;
     vk::UniquePipeline place_pipeline;
@@ -412,6 +418,10 @@ private:
     bool is_noisy{};
     bool has_guides{};
     bool has_large_reflections{};
+    std::array<OwnImage, 2> reflection_history; ///< Of paths, when nothing else takes out the noise.
+    vk::Extent2D reflection_history_size{};
+    u32 reflection_history_frame{};
+    vk::DescriptorImageInfo velocity{}; ///< Of this frame.
     OwnImage lit_image; ///< With the bounced light, or without that of hidden lamps.
 
     struct KeptPicture {

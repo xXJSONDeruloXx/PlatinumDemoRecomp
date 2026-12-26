@@ -62,9 +62,16 @@ public:
         return false;
     }
 
-    /// Prepares for these sizes, and for frames with guides. The GPU is idle at this point.
+    /// What the light in the picture is like.
+    enum class Light {
+        Calm,       ///< As the game makes it.
+        Flickering, ///< Traced and filtered, but some noise is left.
+        Noisy,      ///< Not even filtered. The frames come with guides.
+    };
+
+    /// Prepares for these sizes. The GPU is idle at this point.
     virtual bool Resize(vk::CommandBuffer cmdbuf, vk::Extent2D render, vk::Extent2D output,
-                        bool reconstructs) = 0;
+                        Light light) = 0;
 
     /// Records the work for a frame.
     virtual bool Evaluate(vk::CommandBuffer cmdbuf, const UpscalerFrame& frame) = 0;
@@ -153,7 +160,7 @@ private:
     int dlss_version{};
     std::unique_ptr<UpscalerBackend> backend;
     bool ready{};        ///< The backend is set up for the current sizes.
-    bool reconstructs{}; ///< And for guides.
+    UpscalerBackend::Light light{}; ///< And for this.
 
     vk::UniqueDescriptorSetLayout inputs_set_layout;
     vk::UniquePipelineLayout inputs_layout;

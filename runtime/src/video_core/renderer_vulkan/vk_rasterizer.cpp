@@ -836,9 +836,9 @@ void Rasterizer::ShowLamps(const Shader::Info& fragment, u32 index, bool are_spo
     }
     const auto buffer = fragment.buffers[index].GetSharp(fragment);
     if (buffer.base_address) {
-        ray_tracer.SetLamps({std::bit_cast<const float*>(buffer.base_address),
-                             buffer.GetSize() / sizeof(float)},
-                            are_spots, world_to_view);
+        ray_tracer.SetLamps(
+            {std::bit_cast<const float*>(buffer.base_address), buffer.GetSize() / sizeof(float)},
+            are_spots, world_to_view);
     }
 }
 
@@ -943,7 +943,8 @@ void Rasterizer::ApplyTracedReflections(const GraphicsPipeline* pipeline,
             .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
         },
         .mask = info(is_water ? 2 : 0),
-        .size = ray_tracer.IsNoisy() && !is_water ? ray_tracer.Size() : target_size,
+        .size =
+            ray_tracer.MakesLargeReflections() && !is_water ? ray_tracer.Size() : target_size,
         .far_distance = far_distance,
     });
     if (traced) {

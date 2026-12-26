@@ -176,7 +176,8 @@ struct ViewAngleCode : Xbyak::CodeGenerator {
         mov(rdi, r14);
         ret();
 
-        std::array<u8, ViewAngleOriginal.size()> call_it{0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xd0};
+        std::array<u8, ViewAngleOriginal.size()> call_it{0x48, 0xb8, 0, 0, 0,    0,
+                                                         0,    0,    0, 0, 0xff, 0xd0};
         std::fill(call_it.begin() + 12, call_it.end(), u8{0x90});
         const auto target = getCode();
         std::memcpy(&call_it[2], &target, sizeof(target)); // mov rax, target; call rax; nop...

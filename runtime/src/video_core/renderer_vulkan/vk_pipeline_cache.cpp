@@ -784,10 +784,10 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         last = {params.hash, it != program_cache.end() ? it->second.get() : nullptr};
     }
     if (!last.program) {
-        last.program = program_cache
-                           .emplace(params.hash,
-                                    std::make_unique<Program>(hw_stage, sw_stage, params))
-                           .first->second.get();
+        last.program =
+            program_cache
+                .emplace(params.hash, std::make_unique<Program>(hw_stage, sw_stage, params))
+                .first->second.get();
         auto* program = last.program;
         program->info.replayed = replayed;
         auto start = binding;

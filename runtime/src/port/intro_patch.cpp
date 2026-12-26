@@ -81,7 +81,8 @@ bool is_before_title{}; ///< From the first animation of the warning to the last
 
 bool PS4_SYSV_ABI OnUpdatePlay(u8* node, u64 argument) {
     const auto label = Read<Label>(node + LabelToPlay);
-    if (GetSettings().skip_intros == Settings::PlayIntros || !std::ranges::contains(Labels, label)) {
+    if (GetSettings().skip_intros == Settings::PlayIntros ||
+        !std::ranges::contains(Labels, label)) {
         return update_play(node, argument);
     }
     is_before_title = label != LogoOut;

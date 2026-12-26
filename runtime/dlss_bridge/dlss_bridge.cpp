@@ -135,7 +135,7 @@ EXPORT uint32_t DlssBridgeCanReconstruct() {
 
 EXPORT uint32_t DlssBridgeResize(VkCommandBuffer commands, uint32_t render_width,
                                  uint32_t render_height, uint32_t output_width,
-                                 uint32_t output_height, int reconstructs) {
+                                 uint32_t output_height, int light) {
     Release();
     NVSDK_NGX_DLSS_Create_Params create{};
     create.Feature.InWidth = render_width;
@@ -145,9 +145,17 @@ EXPORT uint32_t DlssBridgeResize(VkCommandBuffer commands, uint32_t render_width
     create.Feature.InPerfQualityValue = Quality(render_height, output_height);
     create.InEnableOutputSubrects = true;
     create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+    // The usual network for these scales draws a grid of dots where the light flickers. The one that
+    // DLSS takes for lower scales doesn't, but it is slower on older cards.
+    const auto network = light == DlssBridgeFlickering ? NVSDK_NGX_DLSS_Hint_Render_Preset_M
+                                                       : NVSDK_NGX_DLSS_Hint_Render_Preset_Default;
+    for (const char* mode : {NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
+                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced}) {
+        parameters->Set(mode, static_cast<uint32_t>(network));
+    }
     const auto result =
         NGX_VULKAN_CREATE_DLSS_EXT1(device, commands, 1, 1, &feature, parameters, &create);
-    if (!reconstructs || NVSDK_NGX_FAILED(result)) {
+    if (light != DlssBridgeNoisy || NVSDK_NGX_FAILED(result)) {
         return Status(result);
     }
     NVSDK_NGX_DLSSD_Create_Params other{};

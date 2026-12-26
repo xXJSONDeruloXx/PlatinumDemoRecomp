@@ -857,7 +857,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         }
     };
 
-    // This waits until the GPU is done with everything, and nobody may give it more to do meanwhile.
+    // This waits until the GPU is done with everything, and nobody may give it more to do
+    // meanwhile.
     const auto recreate_swapchain = [&] {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
         swapchain.Recreate(window.GetWidth(), window.GetHeight());

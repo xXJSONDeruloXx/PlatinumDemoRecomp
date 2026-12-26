@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -567,15 +568,20 @@ vk::ImageView Upscaler::Upscale(const UpscalerImage& scene, vk::Format view_form
         LOG_INFO(Render_Vulkan, "The scene is in a {} image and read as {}",
                  vk::to_string(scene.format), vk::to_string(view_format));
     }
-    if (reconstructs != Reconstructs()) {
-        reconstructs = !reconstructs;
+    using Light = UpscalerBackend::Light;
+    const auto& settings = GetSettings();
+    const Light light_now = Reconstructs() ? Light::Noisy
+                            : settings.ray_tracing && settings.path_tracing != Settings::RaysOff
+                                ? Light::Flickering
+                                : Light::Calm;
+    if (std::exchange(light, light_now) != light_now) {
         ready = false;
     }
     if (!ready || last_output_size != output_size) {
         last_output_size = output_size;
         scheduler.Finish();
         reset = true;
-        ready = backend->Resize(scheduler.CommandBuffer(), render_size, output_size, reconstructs);
+        ready = backend->Resize(scheduler.CommandBuffer(), render_size, output_size, light);
         if (!ready) {
             LOG_ERROR(Render_Vulkan, "The upscaler does not work from {}x{} to {}x{}",
                       render_size.width, render_size.height, output_size.width, output_size.height);
@@ -605,7 +611,7 @@ vk::ImageView Upscaler::Upscale(const UpscalerImage& scene, vk::Format view_form
 
     const std::array images{output.image.image};
     Barrier(Layout::eUndefined, Layout::eGeneral, images);
-    const bool uses_guides = has_guides && reconstructs;
+    const bool uses_guides = has_guides && light == Light::Noisy;
     reset |= uses_guides != had_guides; // Each has a memory of its own.
     had_guides = uses_guides;
     std::array<vk::Image, 1> linear_colors;

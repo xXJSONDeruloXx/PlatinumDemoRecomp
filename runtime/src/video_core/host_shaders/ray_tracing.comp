@@ -16,10 +16,14 @@
 // off it, and ADD puts it on the picture. It also learns the light of the surroundings, which the
 // game has from probes.
 //
-// With path tracing the rays go on from where they hit, and everything they hit is lit there: by the
-// sun and by a lamp, both with shadows. Where a ray leaves the world it finds the sky, which the
-// game has for its reflections. What the game knows of the surroundings is only used at the end of
-// a path, and for the light in its rooms that comes from nowhere.
+// With path tracing the rays go on from where they hit, and everything they hit is lit there: by
+// the sun and by a lamp, both with shadows. Where a ray leaves the world it finds the sky, which
+// the game has for its reflections. What the game knows of the surroundings is only used at the end
+// of a path, and for the light in its rooms that comes from nowhere.
+//
+// The game filters its reflections by what is around each pixel. With a few rays that is mostly dark,
+// and the rare ones that find a window or a lamp would get lost. So those of the paths are as large as
+// the scene, and MIRRORS takes out their noise.
 //
 // The game's own lamps throw no shadows. LAMPS takes away the share of their light that something
 // is in the way of.
@@ -66,8 +70,8 @@ layout(set = 0, binding = 5, std140) uniform Constants {
     ivec4 counts;     // Cascades, rays for the sun, rays for occlusion, whether there are bounces.
     vec4 occlusion;   // Length of the rays, how far off the surface all start, length with light.
     mat4 to_screen;   // From the world to the position on the screen and depth.
-    ivec4 path;       // Bounces or zero, lamps, whether these have shadows, whether rays bring light.
-    vec4 sky;         // What to multiply it with, and whether there is any.
+    ivec4 path; // Bounces or zero, lamps, whether these have shadows, whether rays bring light.
+    vec4 sky;   // What to multiply it with, and whether there is any.
 };
 // Sun, occlusion, how many frames are in them, and the distance from the eye.
 layout(set = 0, binding = 6, rgba16f) uniform readonly image2D source;
@@ -236,7 +240,7 @@ layout(push_constant) uniform Place {
 };
 #else
 layout(push_constant) uniform Step {
-    int stride; // Between the pixels that SPATIAL looks at.
+    int stride; // Between the pixels that SPATIAL and MIRRORS look at. Zero to add up frames.
     int is_last; // Or two when only the sun is wanted.
     float far;  // Unit of the distances in mask_image. Zero when that is a mask.
     int num_rays;
@@ -297,8 +301,8 @@ vec3 ShadowPosition(vec3 world, int cascade) {
 }
 
 // Leaves and hair have holes. The shadow map shows where: behind one it is further away than the
-// triangle. Where something else is closer to the sun it can't tell, and about half of it are holes.
-// A ray to the sun is stopped by what is closer in any case.
+// triangle. Where something else is closer to the sun it can't tell, and about half of it are
+// holes. A ray to the sun is stopped by what is closer in any case.
 bool IsHole(vec3 world, int cascade) {
     const vec3 position = ShadowPosition(world, cascade);
     const ivec2 map_size = textureSize(shadow_map, 0).xy;
@@ -329,9 +333,8 @@ vec3 hit_normal; // Of the side that the ray came from.
 
 // Where the list of the geometry that was hit last is, or of the object.
 int HitList() {
-    return hit_object < MaxCascades
-               ? GeometryWords * (MaxGeometries * hit_object + hit_geometry)
-               : FirstObject + ObjectWords * (hit_object - MaxCascades);
+    return hit_object < MaxCascades ? GeometryWords * (MaxGeometries * hit_object + hit_geometry)
+                                    : FirstObject + ObjectWords * (hit_object - MaxCascades);
 }
 
 // Returns how far the ray gets, or a negative number when nothing is in its way.
@@ -473,7 +476,8 @@ vec3 LampLight(int i, vec3 position, vec3 normal, bool is_leaf) {
                      (is_leaf ? 0.2 + 0.5 * abs(straight) : max(straight, 0.0));
     if (lamps[i].direction.w != 0.0) {
         strength *= clamp((-dot(direction, lamps[i].direction.xyz) - lamps[i].more.w) *
-                              lamps[i].direction.w, 0.0, 1.0);
+                              lamps[i].direction.w,
+                          0.0, 1.0);
     }
     return lamps[i].color.rgb * strength * light.a / Pi;
 }
@@ -539,8 +543,7 @@ float TraceFar(vec3 origin, vec3 direction, inout int cascade) {
     float start = 0.0;
     for (int unseen = 0;;) {
         const bool is_last = cascade + 1 >= counts.x;
-        const float end =
-            is_last ? Furthest : max(LengthInside(origin, direction, cascade), start);
+        const float end = is_last ? Furthest : max(LengthInside(origin, direction, cascade), start);
         const float t = Trace(origin, direction, start, end, cascade, Others, gl_RayFlagsNoneEXT);
         if (t >= 0.0 && unseen < 8 && IsUnseen(FindColors())) {
             start = t + 0.001 + 0.0001 * t;
@@ -573,7 +576,9 @@ vec3 SkyLight(vec3 direction, float roughness, vec3 position, vec3 normal) {
         place = vec2(direction.x < 0.0 ? direction.z : -direction.z, -direction.y);
     }
     return textureLod(sky_image, vec3(place / side.y * 0.5 + 0.5, side.x),
-                      min(10.0 * roughness, 7.0)).rgb * sky.rgb * light.a;
+                      min(10.0 * roughness, 7.0))
+               .rgb *
+           sky.rgb * light.a;
 }
 
 vec3 AroundNormal(vec3 normal, float square) {
@@ -694,9 +699,9 @@ void main() {
     for (int i = 0; i < counts.z; ++i) {
         const vec3 direction = AroundNormal(normal, (float(i) + Random()) / float(counts.z));
         int last_cascade = cascade;
-        const float t = path.x != 0 ? TraceFar(origin, direction, last_cascade)
-                                    : Trace(origin, direction, 0.0, reach, cascade, Others,
-                                            gl_RayFlagsNoneEXT);
+        const float t =
+            path.x != 0 ? TraceFar(origin, direction, last_cascade)
+                        : Trace(origin, direction, 0.0, reach, cascade, Others, gl_RayFlagsNoneEXT);
         if (t >= 0.0) {
             const float near = max(1.0 - t / reach, 0.0);
             const float share = near * (2.0 - near);
@@ -737,8 +742,8 @@ void LearnHit(uvec2 found, vec3 position, uint kind, vec3 color) {
 }
 
 // Where the screen shows the sky, whatever a ray finds is only there for its shadow. The models in
-// the shadow map can be a bit larger than what is seen, so this keeps away from edges, and from what
-// was seen before.
+// the shadow map can be a bit larger than what is seen, so this keeps away from edges, and from
+// what was seen before.
 void LearnSky(ivec2 pixel) {
     for (int i = 0; i < 8; ++i) {
         const vec2 side = vec2(cos(float(i) * Pi / 4.0), sin(float(i) * Pi / 4.0));
@@ -1005,7 +1010,20 @@ void main() {
 
 #endif
 
-#elif defined(TEMPORAL)
+#elif defined(TEMPORAL) || defined(MIRRORS)
+
+// Where the surface was in the previous frame, in pixels.
+vec2 PlaceBefore(ivec2 pixel, vec3 position, out bool moves) {
+    const vec2 velocity = texelFetch(velocity_image, pixel, 0).xy;
+    moves = velocity.y != 1.0;
+    if (moves) {
+        return vec2(pixel) + 0.5 + velocity * vec2(size.xy);
+    }
+    const vec4 clip = to_previous * vec4(position, 1.0);
+    return clip.xy / clip.w * viewport.xz + viewport.yw;
+}
+
+#if defined(TEMPORAL)
 
 void Store(ivec2 pixel, vec4 value, vec4 bounce) {
     imageStore(result, pixel, value);
@@ -1029,15 +1047,8 @@ void main() {
     }
 
     const vec3 position = WorldPosition(pixel, depth);
-    const vec2 velocity = texelFetch(velocity_image, pixel, 0).xy;
-    vec2 before;
-    const bool moves = velocity.y != 1.0;
-    if (moves) {
-        before = vec2(pixel) + 0.5 + velocity * vec2(size.xy);
-    } else {
-        const vec4 clip = to_previous * vec4(position, 1.0);
-        before = clip.xy / clip.w * viewport.xz + viewport.yw;
-    }
+    bool moves;
+    const vec2 before = PlaceBefore(pixel, position, moves);
 
     // What the pixels around it have limits what can still be true of the past.
     vec2 mean = vec2(0.0);
@@ -1098,6 +1109,106 @@ void main() {
           mix(bounce_past, bounce_now, 1.0 / frames));
 }
 
+#else
+
+// TEMPORAL has left the number of frames and the distance in z and w of the bounces here.
+vec4 AddFrames(ivec2 pixel, vec3 position, float roughness, vec4 now) {
+    const float known = imageLoad(bounce_source, pixel).z;
+    if (known <= 1.0) {
+        return now;
+    }
+    bool moves;
+    const vec2 before = PlaceBefore(pixel, position, moves);
+    const float expected = length(position - previous_eye.xyz);
+    const vec2 corner = floor(before - 0.5);
+    const vec2 part = before - 0.5 - corner;
+    vec4 past = vec4(0.0);
+    float weight = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const ivec2 offset = ivec2(i & 1, i >> 1);
+        const ivec2 near = ivec2(corner) + offset;
+        if (any(lessThan(near, ivec2(0))) || any(greaterThanEqual(near, size.xy)) ||
+            abs(imageLoad(bounce_history, near).w - expected) > (moves ? 0.1 : 0.03) * expected) {
+            continue;
+        }
+        const vec2 share = mix(1.0 - part, part, vec2(offset));
+        weight += share.x * share.y;
+        past += imageLoad(history, near) * share.x * share.y;
+    }
+    if (weight < 0.01) {
+        return now;
+    }
+    past /= weight;
+
+    // What a polished surface shows moves in its own way, so there the past counts for little. On a
+    // rough one the pixels around can all be dark, and still that isn't the end of a highlight.
+    vec4 mean = vec4(0.0);
+    vec4 squares = vec4(0.0);
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            const vec4 near =
+                imageLoad(source, clamp(pixel + ivec2(x, y), ivec2(0), size.xy - 1));
+            mean += near;
+            squares += near * near;
+        }
+    }
+    mean /= 25.0;
+    const vec4 deviation = sqrt(max(squares / 25.0 - mean * mean, 0.0));
+    past = mix(clamp(past, mean - deviation, mean + deviation), past,
+               smoothstep(0.05, 0.2, roughness));
+    const float frames = min(known, mix(2.0, 24.0, smoothstep(0.0, 0.2, roughness)));
+    return mix(past, now, 1.0 / frames);
+}
+
+vec4 AddNeighbors(ivec2 pixel, vec3 position, float roughness, vec4 now) {
+    const float help = clamp(20.0 * roughness - 0.5 * float(stride), 0.0, 1.0);
+    if (help == 0.0) {
+        return now;
+    }
+    const float distance = imageLoad(bounce_source, pixel).w;
+    const vec3 normal = Normal(pixel);
+    vec4 sum = now * 4.0;
+    float weights = 4.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            const ivec2 near = pixel + ivec2(x, y) * stride;
+            if ((x == 0 && y == 0) || any(lessThan(near, ivec2(0))) ||
+                any(greaterThanEqual(near, size.xy))) {
+                continue;
+            }
+            const float near_depth = texelFetch(depth_image, near, 0).x;
+            if (near_depth == 1.0) {
+                continue;
+            }
+            const float off_plane = abs(dot(normal, WorldPosition(near, near_depth) - position));
+            const float off_roughness = abs(texelFetch(normal_image, near, 0).w - roughness);
+            const float weight = help * (x == 0 || y == 0 ? 2.0 : 1.0) *
+                                 exp(-off_plane / (0.003 * distance + 0.002) - 20.0 * off_roughness) *
+                                 pow(max(dot(normal, Normal(near)), 0.0), 32.0);
+            sum += imageLoad(source, near) * weight;
+            weights += weight;
+        }
+    }
+    return sum / weights;
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, size.xy))) {
+        return;
+    }
+    vec4 color = imageLoad(source, pixel);
+    const float depth = texelFetch(depth_image, pixel, 0).x;
+    if (depth != 1.0) {
+        const vec3 position = WorldPosition(pixel, depth);
+        const float roughness = texelFetch(normal_image, pixel, 0).w;
+        color = stride == 0 ? AddFrames(pixel, position, roughness, color)
+                            : AddNeighbors(pixel, position, roughness, color);
+    }
+    imageStore(result, pixel, color);
+}
+
+#endif
 #elif defined(SPATIAL)
 
 void main() {
@@ -1140,9 +1251,8 @@ void main() {
                 if (has_bounce) {
                     // The shadows of the lamps have edges, too.
                     const vec4 near_bounce = imageLoad(bounce_source, near);
-                    const vec4 share =
-                        vec4(vec3(weight),
-                             weight * exp(-abs(near_bounce.a - bounce.a) / tolerance));
+                    const vec4 share = vec4(
+                        vec3(weight), weight * exp(-abs(near_bounce.a - bounce.a) / tolerance));
                     bounce_sum += near_bounce * share;
                     bounce_weights += share;
                 }

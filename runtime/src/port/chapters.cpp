@@ -15,8 +15,8 @@ namespace {
 
 // The levels of the demo tell each other by events what has happened. An event is only a number.
 // This function puts one into the list of an event manager; what waits for it wakes up in the next
-// frame. When a chapter tells that it has ended, the level that links them fades out, loads the next
-// one and puts the player there, wherever the player was.
+// frame. When a chapter tells that it has ended, the level that links them fades out, loads the
+// next one and puts the player there, wherever the player was.
 //
 //   3a93ff0                               pointer to the manager
 constexpr u32 RaiseEvent = 0x1ef9a00;
@@ -63,9 +63,8 @@ struct Original : Xbyak::CodeGenerator {
 
 void PS4_SYSV_ABI OnRaise(void* manager, u32 event, void* arguments) {
     for (const auto& link : Links) {
-        if (event == link.started ||
-            (event == PlayerCanMove && current.load() == Chapter::Title &&
-             link.chapter == Chapter::Forest)) {
+        if (event == link.started || (event == PlayerCanMove && current.load() == Chapter::Title &&
+                                      link.chapter == Chapter::Forest)) {
             LOG_INFO(Loader, "Chapter {} has started", static_cast<int>(link.chapter));
             current = link.chapter;
             arrived = std::chrono::steady_clock::now();

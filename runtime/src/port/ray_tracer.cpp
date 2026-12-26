@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <utility>
 
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -14,6 +15,7 @@
 #include "video_core/host_shaders/ray_tracing_lamps_comp.h"
 #include "video_core/host_shaders/ray_tracing_learn_comp.h"
 #include "video_core/host_shaders/ray_tracing_place_comp.h"
+#include "video_core/host_shaders/ray_tracing_mirrors_comp.h"
 #include "video_core/host_shaders/ray_tracing_reflect_comp.h"
 #include "video_core/host_shaders/ray_tracing_spatial_comp.h"
 #include "video_core/host_shaders/ray_tracing_temporal_comp.h"
@@ -351,6 +353,7 @@ void RayTracer::CreatePipelines() {
     spatial_pipeline = create(RAY_TRACING_SPATIAL_COMP);
     learn_pipeline = create(RAY_TRACING_LEARN_COMP);
     reflect_pipeline = create(RAY_TRACING_REFLECT_COMP);
+    mirrors_pipeline = create(RAY_TRACING_MIRRORS_COMP);
     add_pipeline = create(RAY_TRACING_ADD_COMP);
     lamps_pipeline = create(RAY_TRACING_LAMPS_COMP);
     place_pipeline = create(RAY_TRACING_PLACE_COMP);
@@ -1273,6 +1276,7 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
         starts_over = true;
     }
     ++frame;
+    velocity = images.velocity;
     has_scene = true;
     has_learned = false;
     return true;
@@ -1368,11 +1372,88 @@ vk::Image RayTracer::Reflect(const ReflectionImages& images) {
         return {};
     }
     dispatch(*reflect_pipeline, images.size, 8);
-    if (is_noisy && which == 0) {
+    if (MakesLargeReflections() && which == 0) {
+        if (!is_noisy) {
+            FilterReflections(images);
+        }
         has_large_reflections = true; // The game still has to bring its own to this size.
         return {};
     }
     return reflections[which].image.image;
+}
+
+void RayTracer::FilterReflections(const ReflectionImages& images) {
+    if (images.size != size) {
+        return;
+    }
+    if (reflection_history_size != size) {
+        for (auto& image : reflection_history) {
+            CreateImage(image, size, vk::Format::eR16G16B16A16Sfloat, "Reflection history");
+        }
+        reflection_history_size = size;
+        reflection_history_frame = 0;
+        Barrier();
+    }
+    // Trace has already counted this frame, and has kept how many frames each pixel is known for.
+    const auto& now = reflection_history[(frame - 1) % 2];
+    const auto& past = reflection_history[frame % 2];
+    if (reflection_history_frame + 1 != frame) {
+        starts_over = true; // There is nothing of the last frame here, so the count has to be new.
+    }
+    const bool is_first = std::exchange(reflection_history_frame, frame) + 1 != frame;
+
+    const auto cmdbuf = scheduler.CommandBuffer();
+    const auto dispatch = [&](const OwnImage& from, const OwnImage& to, s32 stride) {
+        const auto storage = [](const OwnImage& image) {
+            return vk::DescriptorImageInfo{
+                .imageView = *image.view,
+                .imageLayout = vk::ImageLayout::eGeneral,
+            };
+        };
+        const vk::DescriptorBufferInfo constants{.buffer = constants_buffer->buffer,
+                                                 .range = sizeof(Constants)};
+        const std::array<std::pair<u32, vk::DescriptorImageInfo>, 8> infos{{
+            {1, images.depth},
+            {2, images.normal},
+            {4, velocity},
+            {6, storage(from)},
+            {7, storage(to)},
+            {8, storage(past)},
+            {16, storage(history[(frame - 1) % 2].main)},
+            {18, storage(history[frame % 2].main)},
+        }};
+        boost::container::static_vector<vk::WriteDescriptorSet, NumBindings> writes;
+        writes.push_back({
+            .dstBinding = 5,
+            .descriptorCount = 1,
+            .descriptorType = BindingType(5),
+            .pBufferInfo = &constants,
+        });
+        for (const auto& [binding, info] : infos) {
+            writes.push_back({
+                .dstBinding = binding,
+                .descriptorCount = 1,
+                .descriptorType = BindingType(binding),
+                .pImageInfo = &info,
+            });
+        }
+        const Step step{.stride = stride};
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *mirrors_pipeline);
+        cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *layout, 0, writes);
+        cmdbuf.pushConstants(*layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(step), &step);
+        cmdbuf.dispatch((size.width + 7) / 8, (size.height + 7) / 8, 1);
+        Barrier();
+    };
+    auto& picture = reflections[0];
+    if (is_first) {
+        // What is left in there is of another time, or nothing at all.
+        dispatch(picture, now, 1);
+    } else {
+        dispatch(picture, now, 0);
+    }
+    dispatch(now, picture, 1);
+    dispatch(picture, work[1].main, 2);
+    dispatch(work[1].main, picture, 4);
 }
 
 void RayTracer::SetLight(const std::array<float, 3>& sun, vk::Buffer exposure,
