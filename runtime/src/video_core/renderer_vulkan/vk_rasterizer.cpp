@@ -243,6 +243,11 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     DebugState.IncDrawCall();
     CaptureForRays(pipeline, state, regs.num_indices / 3 * 3 * regs.num_instances.NumInstances(),
                    draw);
+    if (is_indexed) {
+        ShowToRays(pipeline, index_offset, draw);
+    }
+    ApplyTracedReflections(pipeline, state);
+    ApplyBouncedLight(pipeline, state);
 
     ResetBindings(false);
 }
@@ -562,6 +567,11 @@ bool Rasterizer::ApplyUpscaler(const GraphicsPipeline* pipeline) {
     return false;
 }
 
+/// Whether a matrix of the game only moves, turns and scales.
+static bool IsAffine(std::span<const float, 16> m) {
+    return m[3] == 0.0f && m[7] == 0.0f && m[11] == 0.0f && m[15] == 1.0f;
+}
+
 void Rasterizer::CaptureForRays(const GraphicsPipeline* pipeline, const RenderState& state,
                                 std::optional<u32> num_vertices,
                                 const Port::RayTracer::Draw& draw) {
@@ -586,11 +596,30 @@ void Rasterizer::CaptureForRays(const GraphicsPipeline* pipeline, const RenderSt
         .scale{bounds.xscale / width, bounds.yscale / height, bounds.zscale},
         .offset{bounds.xoffset / width, bounds.yoffset / height, bounds.zoffset},
     };
+    if (!ray_tracer.HasCamera(cascade)) {
+        const auto* vertex = pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
+        for (const auto& desc : vertex->buffers) {
+            const auto buffer = desc.IsSpecial() ? AmdGpu::Buffer::Null() : desc.GetSharp(*vertex);
+            std::array<float, 32> camera;
+            if (!buffer.base_address || buffer.GetSize() < sizeof(camera)) {
+                continue;
+            }
+            std::memcpy(camera.data(), std::bit_cast<const void*>(buffer.base_address),
+                        sizeof(camera));
+            // The sun has no perspective.
+            if (IsAffine(std::span{camera}.first<16>()) && IsAffine(std::span{camera}.last<16>())) {
+                ray_tracer.SetCamera(cascade, camera);
+                break;
+            }
+        }
+    }
     const auto load_code = [&] { return PipelineCache::LoadVertexCode(*pipeline); };
     if (num_vertices) {
         const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        const auto& regs = liverpool->regs;
+        const u64 mesh = regs.index_base_address.Address<u64>() ^ u64{*num_vertices} << 40;
         ray_tracer.Capture(*pipeline, load_code, cascade, fragment && fragment->has_discard,
-                           *num_vertices, viewport, draw);
+                           *num_vertices, mesh, viewport, draw);
     } else {
         ray_tracer.BeforeIndirect();
         auto next = state;
@@ -599,6 +628,58 @@ void Rasterizer::CaptureForRays(const GraphicsPipeline* pipeline, const RenderSt
         scheduler.BeginRendering(next);
         ray_tracer.CaptureIndirect(*pipeline, load_code, cascade, viewport, draw);
     }
+}
+
+void Rasterizer::ShowToRays(const GraphicsPipeline* pipeline, u32 index_offset,
+                            const Port::RayTracer::Draw& draw) {
+    const auto& regs = liverpool->regs;
+    const auto& key = pipeline->GetGraphicsKey();
+    const auto& stages = pipeline->GetStages();
+    const auto* vertex = stages[u32(Shader::SwStage::Vertex)];
+    const auto* fragment = stages[u32(Shader::SwStage::Fragment)];
+    if (!ray_tracer.IsEnabled() || key.num_color_attachments < 4 ||
+        key.prim_type != AmdGpu::PrimitiveType::TriangleList ||
+        !regs.depth_control.depth_write_enable || regs.num_instances.NumInstances() != 1 ||
+        !vertex || !fragment || fragment->has_discard ||
+        stages[u32(Shader::SwStage::Geometry)] ||
+        stages[u32(Shader::SwStage::TessellationControl)]) {
+        return;
+    }
+    // Objects that don't bend have two buffers. The first has the camera, and the other one where
+    // the object is.
+    boost::container::static_vector<AmdGpu::Buffer, 2> buffers;
+    for (const auto& desc : vertex->buffers) {
+        if (desc.IsSpecial()) {
+            continue;
+        }
+        if (buffers.size() == 2) {
+            return;
+        }
+        buffers.push_back(desc.GetSharp(*vertex));
+    }
+    const u64 index_size =
+        regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16 ? sizeof(u16) : sizeof(u32);
+    const VAddr base = regs.index_base_address.Address<VAddr>();
+    Port::RayTracer::SeenObject object{
+        .mesh = base ^ u64{regs.num_indices / 3 * 3} << 40,
+        .indices = base + index_offset * index_size,
+        .size_of_indices = static_cast<u32>(regs.num_indices * index_size),
+        .num_vertices = regs.num_indices / 3 * 3,
+    };
+    if (buffers.size() != 2 || !buffers[0].base_address || !buffers[1].base_address ||
+        buffers[0].GetSize() < sizeof(object.camera) ||
+        buffers[1].GetSize() < sizeof(object.placement)) {
+        return;
+    }
+    std::memcpy(object.camera.data(), std::bit_cast<const void*>(buffers[0].base_address),
+                sizeof(object.camera));
+    std::memcpy(object.placement.data(), std::bit_cast<const void*>(buffers[1].base_address),
+                sizeof(object.placement));
+    if (!IsAffine(std::span{object.camera}.last<16>()) || !IsAffine(object.placement)) {
+        return;
+    }
+    ray_tracer.See(*pipeline, [&] { return PipelineCache::LoadVertexCode(*pipeline); }, object,
+                   draw);
 }
 
 bool Rasterizer::ApplyRayTracer(const GraphicsPipeline* pipeline) {
@@ -643,6 +724,8 @@ bool Rasterizer::ApplyRayTracer(const GraphicsPipeline* pipeline) {
     const auto state = BeginRendering(pipeline);
     const vk::Extent2D scene_size{state.width, state.height};
     sun_shadow_map = texture_cache.GetImage(shadow_map_id).image_uid;
+    sun_shadow_map_id = shadow_map_id;
+    sun_shadow_map_info = info(1);
 
     const auto* vertex = pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
     RayTracer::GameConstants constants{.to_view = world_to_view};
@@ -703,6 +786,116 @@ bool Rasterizer::ApplyRayTracer(const GraphicsPipeline* pipeline) {
     put(ray_tracer.SunImage(), target_id);
     ResetBindings(false);
     return true;
+}
+
+void Rasterizer::ApplyTracedReflections(const GraphicsPipeline* pipeline,
+                                        const RenderState& state) {
+    using Port::RayTracer;
+    const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    if (!fragment ||
+        (fragment->pgm_hash != RayTracer::ReflectionPass &&
+         fragment->pgm_hash != RayTracer::WaterReflectionPass) ||
+        !ray_tracer.IsEnabled() ||
+        !(ray_tracer.TracesReflections() || ray_tracer.TracesBounces()) || !cb_descs[0].image_id ||
+        !sun_shadow_map || !texture_cache.GetImage(sun_shadow_map_id).IsRegistered() ||
+        texture_cache.GetImage(sun_shadow_map_id).image_uid != *sun_shadow_map) {
+        return;
+    }
+    const bool is_water = fragment->pgm_hash == RayTracer::WaterReflectionPass;
+    const auto& images = stage_image_writes.front();
+    const auto info = [&](u32 index) {
+        return *set_writes[images.first_set_write + index].pImageInfo;
+    };
+    float far_distance = 0.0f;
+    if (is_water) {
+        const auto sizes = fragment->buffers[1].GetSharp(*fragment);
+        constexpr u32 FarOffset = 6 * sizeof(float);
+        if (sizes.GetSize() < FarOffset + sizeof(float)) {
+            return;
+        }
+        std::memcpy(&far_distance, std::bit_cast<const u8*>(sizes.base_address) + FarOffset,
+                    sizeof(far_distance));
+    }
+
+    scheduler.EndRendering();
+    auto& target = texture_cache.GetImage(cb_descs[0].image_id);
+    runtime.Transit(&target, vk::ImageLayout::eShaderReadOnlyOptimal,
+                    vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderRead);
+    runtime.Transit(&texture_cache.GetImage(sun_shadow_map_id), sun_shadow_map_info.imageLayout,
+                    vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderRead);
+    runtime.FlushBarriers();
+    const vk::Extent2D target_size{target.info.size.width, target.info.size.height};
+    const u32 first = is_water ? 0 : 2;
+    const auto traced = ray_tracer.Reflect({
+        .depth = info(first + 1),
+        .normal = info(first),
+        .shadow_map = sun_shadow_map_info,
+        .lit = info(first + 3),
+        .game{
+            .imageView = state.color_attachments[0].image_view,
+            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+        },
+        .mask = info(is_water ? 2 : 0),
+        .size = target_size,
+        .far_distance = far_distance,
+    });
+    if (traced) {
+        ReplaceTarget(target, traced);
+    }
+}
+
+void Rasterizer::ApplyBouncedLight(const GraphicsPipeline* pipeline, const RenderState& state) {
+    using Port::RayTracer;
+    const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    if (!fragment || fragment->pgm_hash != RayTracer::AmbientPass || !ray_tracer.IsEnabled() ||
+        !ray_tracer.TracesBounces() || !cb_descs[0].image_id) {
+        return;
+    }
+    const auto& images = stage_image_writes.front();
+    const auto info = [&](u32 index) {
+        return *set_writes[images.first_set_write + index].pImageInfo;
+    };
+    scheduler.EndRendering();
+    auto& target = texture_cache.GetImage(cb_descs[0].image_id);
+    runtime.Transit(&target, vk::ImageLayout::eShaderReadOnlyOptimal,
+                    vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderRead);
+    runtime.FlushBarriers();
+    const auto lit = ray_tracer.AddBounces({
+        .albedo = info(2),
+        .material = info(3),
+        .game{
+            .imageView = state.color_attachments[0].image_view,
+            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+        },
+        .size{target.info.size.width, target.info.size.height},
+    });
+    if (lit) {
+        ReplaceTarget(target, lit);
+    }
+}
+
+void Rasterizer::ReplaceTarget(VideoCore::Image& target, vk::Image from) {
+    runtime.Transit(&target, vk::ImageLayout::eTransferDstOptimal,
+                    vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite);
+    runtime.FlushBarriers();
+    constexpr vk::ImageSubresourceLayers layers{
+        .aspectMask = vk::ImageAspectFlagBits::eColor,
+        .layerCount = 1,
+    };
+    const std::array corners{
+        vk::Offset3D{0, 0, 0},
+        vk::Offset3D{s32(target.info.size.width), s32(target.info.size.height), 1},
+    };
+    // This also converts to the format of the game's image.
+    scheduler.CommandBuffer().blitImage(from, vk::ImageLayout::eGeneral, target.GetImage(),
+                                        vk::ImageLayout::eTransferDstOptimal,
+                                        vk::ImageBlit{
+                                            .srcSubresource = layers,
+                                            .srcOffsets = corners,
+                                            .dstSubresource = layers,
+                                            .dstOffsets = corners,
+                                        },
+                                        vk::Filter::eNearest);
 }
 
 void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
@@ -1696,7 +1889,10 @@ void Rasterizer::RegisterMemory(VAddr addr, u64 size) {
 
 void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     buffer_cache.InvalidateMemory(addr, size);
-    liverpool->SendCommand<true>([this, addr, size] { texture_cache.UnmapMemory(addr, size); });
+    liverpool->SendCommand<true>([this, addr, size] {
+        texture_cache.UnmapMemory(addr, size);
+        ray_tracer.UnmapMemory(addr, size);
+    });
     {
         std::scoped_lock lock{mapped_ranges_mutex};
         mapped_ranges -= decltype(mapped_ranges)::interval_type::right_open(addr, addr + size);

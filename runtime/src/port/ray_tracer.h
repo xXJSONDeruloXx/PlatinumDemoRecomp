@@ -8,6 +8,7 @@
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "common/types.h"
@@ -23,7 +24,7 @@ class Scheduler;
 
 namespace Port {
 
-/// Traces the shadow of the sun and ambient occlusion in place of the game's own.
+/// Traces the shadow of the sun, ambient occlusion and reflections in place of the game's own.
 ///
 /// The geometry comes from the draws into the game's shadow map. It is drawn anew in every frame,
 /// for three areas around the camera of growing size, and holds everything that stands between them
@@ -34,12 +35,24 @@ namespace Port {
 ///
 /// The results go into the images that the game's passes would have written, and the rest of the
 /// frame uses them as usual.
+///
+/// The positions don't tell what a mesh looks like, which reflections and bounced light need. But
+/// whatever is on the screen has been lit by the game already. So its color is kept for each
+/// triangle, and that is what a ray sees of it when it no longer is on the screen. The same mesh has
+/// the same indices in every frame, and that is how it is found again.
+///
+/// A few objects cast no shadow, like the crystals, or are too far away for it. These come from the
+/// draws into the picture. They are kept once they have stood still for some frames, because the
+/// game doesn't draw them when they aren't on the screen.
 class RayTracer {
 public:
     // Hashes of the game's pixel shaders.
     static constexpr u64 OcclusionPass = 0x4d3eba80;        ///< Reads normals and velocity.
     static constexpr u64 OcclusionUpsamplePass = 0xa9c6d929; ///< Writes the final occlusion.
     static constexpr u64 SunShadowPass = 0x84511486;        ///< Writes the shadow on the screen.
+    static constexpr u64 ReflectionPass = 0x1ba00ded;       ///< On what is wet or polished.
+    static constexpr u64 WaterReflectionPass = 0x923701f1;
+    static constexpr u64 AmbientPass = 0x672ccef4; ///< Light of the surroundings, from probes.
 
     static constexpr u32 MaxCascades = 4;
 
@@ -58,12 +71,40 @@ public:
         vk::Extent2D shadow_map_size;
     };
 
+    struct ReflectionImages {
+        vk::DescriptorImageInfo depth;
+        vk::DescriptorImageInfo normal;
+        vk::DescriptorImageInfo shadow_map;
+        vk::DescriptorImageInfo lit;  ///< The last frame, moved to where things are now.
+        vk::DescriptorImageInfo game; ///< The reflections that the game found.
+        vk::DescriptorImageInfo mask; ///< Where they may be. For water, how far the ground is.
+        vk::Extent2D size;            ///< Of the reflections.
+        float far_distance;           ///< Unit of that distance. Zero for the other pass.
+    };
+
+    struct SurfaceImages {
+        vk::DescriptorImageInfo albedo;
+        vk::DescriptorImageInfo material;
+        vk::DescriptorImageInfo game; ///< What the light is added to.
+        vk::Extent2D size;
+    };
+
     /// The constants of the game's passes.
     struct GameConstants {
         std::array<float, 52> pixel;   ///< Of the shadow pass, which works in view space.
         std::array<float, 16> vertex;  ///< Of its vertex shader.
         std::array<float, 16> to_view; ///< From the world, of the occlusion pass.
         std::array<float, 4> viewport; ///< Scale and offset of x, and of y.
+    };
+
+    /// Something solid that the game draws into the picture.
+    struct SeenObject {
+        u64 mesh;             ///< As in Capture.
+        VAddr indices;        ///< When something else is there, the object is gone.
+        u32 size_of_indices;
+        u32 num_vertices;
+        std::array<float, 32> camera;    ///< To the screen from the view, and to that from the world.
+        std::array<float, 16> placement; ///< In the world.
     };
 
     using Draw = std::function<void(vk::CommandBuffer)>;
@@ -76,13 +117,23 @@ public:
     bool IsEnabled() const;
     bool TracesShadows() const;
     bool TracesOcclusion() const;
+    bool TracesReflections() const;
+    bool TracesBounces() const;
 
     /// Forgets the geometry of a cascade. The game is about to draw it anew.
     void StartCascade(u32 cascade);
 
-    /// Repeats the draw that was just done, and keeps its triangles.
+    /// Tells how a cascade is seen: to the screen from the view, and to that from the world.
+    void SetCamera(u32 cascade, const std::array<float, 32>& camera);
+    bool HasCamera(u32 cascade) const {
+        return cascade >= MaxCascades || cascades[cascade].has_camera;
+    }
+
+    /// Repeats the draw that was just done, and keeps its triangles. Draws of the same mesh have the
+    /// same number, or zero when nothing is known of it.
     void Capture(const Vulkan::GraphicsPipeline& pipeline, const LoadCode& load_code, u32 cascade,
-                 bool has_holes, u32 num_vertices, const Viewport& viewport, const Draw& draw);
+                 bool has_holes, u32 num_vertices, u64 mesh, const Viewport& viewport,
+                 const Draw& draw);
 
     /// The same for a draw of which only the GPU knows the size. Can't be within rendering that
     /// has recorded another one, see BeforeIndirect.
@@ -90,8 +141,23 @@ public:
                          u32 cascade, const Viewport& viewport, const Draw& draw);
     void BeforeIndirect();
 
+    /// Takes note of an object that is drawn into the picture. When it is worth keeping, its draw
+    /// is repeated. Ends rendering then.
+    void See(const Vulkan::GraphicsPipeline& pipeline, const LoadCode& load_code,
+             const SeenObject& object, const Draw& draw);
+
+    /// Forgets the objects in this memory. Has to come before the memory is gone.
+    void UnmapMemory(VAddr address, u64 size);
+
     /// Traces a frame. Returns false when there is nothing to trace against yet.
     bool Trace(const Images& images, const GameConstants& constants);
+
+    /// Traces what a reflection pass of the game has missed, against the geometry of the last call
+    /// of Trace. Returns the result in the general layout, or nothing when there is none.
+    vk::Image Reflect(const ReflectionImages& images);
+
+    /// Adds the light that bounced off something in the last call of Trace. Returns the same.
+    vk::Image AddBounces(const SurfaceImages& images);
 
     /// The results. They are in the general layout.
     vk::Image SunImage() const {
@@ -107,6 +173,12 @@ private:
         vk::UniqueImageView view;
     };
 
+    /// Sun and occlusion in one, and bounced light in the other.
+    struct Signal {
+        OwnImage main;
+        OwnImage bounces;
+    };
+
     /// Room for the vertices of some draws.
     struct Vertices {
         std::optional<VideoCore::UniqueBuffer> buffer;
@@ -115,6 +187,12 @@ private:
     };
 
     enum Kind { Solid, WithHoles, Indirect, NumKinds };
+
+    /// A draw among the triangles of a geometry.
+    struct DrawnMesh {
+        u32 first_triangle;
+        u32 colors; ///< Where they start. Zero for none.
+    };
 
     struct Structure {
         std::optional<VideoCore::UniqueBuffer> buffer;
@@ -126,10 +204,29 @@ private:
 
     struct Cascade {
         std::array<Vertices, NumKinds> vertices;
+        std::array<std::vector<DrawnMesh>, NumKinds> meshes;
         Structure structure;
         Viewport viewport{};
+        std::array<float, 12> to_world{}; ///< From what the vertex shaders put out.
+        bool has_camera{};
         bool is_drawn{};
         bool has_indirect{};
+    };
+
+    /// An object that isn't in the shadow map.
+    struct Object {
+        u64 mesh{};
+        u64 colors_key{};
+        VAddr indices{};
+        u32 size_of_indices{};
+        u64 fingerprint{}; ///< Of the indices.
+        std::array<float, 3> place{};
+        u32 last_seen{};
+        u32 times_seen{};
+        u32 num_vertices{};
+        std::array<float, 12> to_world{};
+        std::optional<VideoCore::UniqueBuffer> positions; ///< Until the structure is built.
+        Structure structure;
     };
 
     struct BuildGeometry {
@@ -143,13 +240,18 @@ private:
     template <typename T>
     void Release(T&& object);
     void CreatePipelines();
-    void CreateImages(vk::Extent2D size);
+    void CreateImage(OwnImage& own, vk::Extent2D size, vk::Format format, const char* name);
+    void CreateImages(vk::Extent2D size, bool has_bounces);
+    u32 FindColors(u64 mesh, u32 num_triangles);
     vk::Pipeline CapturePipeline(const Vulkan::GraphicsPipeline& pipeline,
                                  const LoadCode& load_code);
     void Record(vk::Pipeline capture, Vertices& vertices, vk::DeviceSize offset, bool is_indirect,
                 bool resumes, u32 cascade, const Draw& draw);
     void Barrier();
     bool BuildStructures(const GameConstants& constants);
+    void Remove(Object& object);
+    void ForgetObjects();
+    void BuildObjects();
     void Build(Structure& structure, vk::AccelerationStructureTypeKHR type,
                std::span<const vk::AccelerationStructureGeometryKHR> geometries,
                std::span<const vk::AccelerationStructureBuildRangeInfoKHR> ranges);
@@ -165,19 +267,41 @@ private:
     const u32* counted{};
     std::optional<VideoCore::UniqueBuffer> instances;
     std::optional<VideoCore::UniqueBuffer> constants_buffer;
+    std::unordered_map<u64, Object> objects;
+    std::unordered_set<u64> casters; ///< The meshes that this frame has in the shadow map.
+    std::unordered_set<u64> previous_casters;
+    u32 num_object_vertices{};
+    u32 num_new_objects{};
     Structure scene;
+    bool has_scene{}; ///< Whether it is that of this frame.
+
+    std::optional<VideoCore::UniqueBuffer> mesh_lists;
+    std::vector<u32> mesh_list;
+    std::optional<VideoCore::UniqueBuffer> colors;
+    std::unordered_map<u64, u32> mesh_colors;
+    u32 num_colors{};
+    bool has_learned{};
 
     vk::UniqueDescriptorSetLayout set_layout;
     vk::UniquePipelineLayout layout;
     vk::UniquePipeline trace_pipeline;
     vk::UniquePipeline temporal_pipeline;
     vk::UniquePipeline spatial_pipeline;
+    vk::UniquePipeline learn_pipeline;
+    vk::UniquePipeline adjust_pipeline;
+    vk::UniquePipeline reflect_pipeline;
+    vk::UniquePipeline add_pipeline;
+    vk::UniquePipeline place_pipeline;
 
     vk::Extent2D size{};
-    std::array<OwnImage, 2> history;
-    std::array<OwnImage, 2> work;
+    bool has_bounces{};
+    std::array<Signal, 2> history;
+    std::array<Signal, 2> work;
+    OwnImage lit_image; ///< With the bounced light.
     OwnImage sun_image;
     OwnImage occlusion_image;
+    std::array<OwnImage, 2> reflections; ///< Those of water come last.
+    std::array<vk::Extent2D, 2> reflection_sizes{};
 
     std::array<double, 16> previous_to_world{};
     std::array<float, 4> previous_eye{};

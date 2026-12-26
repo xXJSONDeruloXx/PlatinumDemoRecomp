@@ -110,7 +110,8 @@ public:
     }
 
     /// Makes a pipeline that takes the same resources and state, and draws nothing. The vertex
-    /// shader is another build of the one of this pipeline. Only for draws into a depth buffer.
+    /// shader is another build of the one of this pipeline. Without a depth buffer alone as target,
+    /// it needs rendering that has no attachments.
     vk::UniquePipeline MakeCapturePipeline(vk::ShaderModule vertex) const;
 
     /// Gets the attributes and bindings for vertex inputs.

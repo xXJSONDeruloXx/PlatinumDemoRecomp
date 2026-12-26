@@ -28,6 +28,8 @@ void VisitAll(Self& self, Visitor&& visit) {
     visit("ray_tracing", self.ray_tracing);
     visit("ray_traced_shadows", self.ray_traced_shadows);
     visit("ray_traced_occlusion", self.ray_traced_occlusion);
+    visit("ray_traced_reflections", self.ray_traced_reflections);
+    visit("ray_traced_bounces", self.ray_traced_bounces);
     visit("fullscreen", self.fullscreen);
     visit("vsync", self.vsync);
     visit("fps_limit", self.fps_limit);
@@ -93,6 +95,8 @@ void Settings::Clamp() {
     upscaler = std::clamp<int>(upscaler, UpscalerAuto, UpscalerGame);
     ray_traced_shadows = std::clamp<int>(ray_traced_shadows, RaysOff, RaysUltra);
     ray_traced_occlusion = std::clamp<int>(ray_traced_occlusion, RaysOff, RaysUltra);
+    ray_traced_reflections = std::clamp<int>(ray_traced_reflections, RaysOff, RaysUltra);
+    ray_traced_bounces = std::clamp<int>(ray_traced_bounces, RaysOff, RaysUltra);
     vsync = std::clamp<int>(vsync, VsyncOff, VsyncFast);
     fps_limit = std::clamp(fps_limit, 30, 360);
     button_icons = std::clamp<int>(button_icons, IconsAuto, IconsPlayStation);

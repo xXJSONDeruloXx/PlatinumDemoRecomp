@@ -138,6 +138,19 @@ private:
     /// this draw.
     bool ApplyRayTracer(const GraphicsPipeline* pipeline);
 
+    /// Adds what isn't on the screen to the reflections that this draw has made.
+    void ApplyTracedReflections(const GraphicsPipeline* pipeline, const RenderState& state);
+
+    /// Adds traced light to the light of the surroundings that this draw has made.
+    void ApplyBouncedLight(const GraphicsPipeline* pipeline, const RenderState& state);
+
+    /// Shows the ray tracer a solid object that this draw puts into the picture.
+    void ShowToRays(const GraphicsPipeline* pipeline, u32 index_offset,
+                    const Port::RayTracer::Draw& draw);
+
+    /// Puts a picture of the ray tracer in the place of a render target.
+    void ReplaceTarget(VideoCore::Image& target, vk::Image from);
+
     /// Shows a draw to the ray tracer, after it was done with this state. The number of vertices is
     /// missing when only the GPU knows it.
     void CaptureForRays(const GraphicsPipeline* pipeline, const RenderState& state,
@@ -181,6 +194,8 @@ private:
     std::array<float, 16> world_to_view{};
     VideoCore::ImageId occlusion_id{};  ///< And where it went.
     std::optional<u64> sun_shadow_map{}; ///< The uid of the image.
+    VideoCore::ImageId sun_shadow_map_id{};
+    vk::DescriptorImageInfo sun_shadow_map_info{};
     const bool host_markers_enabled;
     const bool guest_markers_enabled;
     const u32 submit_draw_interval;

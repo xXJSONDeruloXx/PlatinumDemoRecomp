@@ -1,20 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Ambient occlusion and the shadow of the sun, traced against the geometry that the game draws into
-// its shadow map. See port/ray_tracer.h.
+// Ambient occlusion, the shadow of the sun and reflections, traced against the geometry that the
+// game draws into its shadow map. See port/ray_tracer.h.
 //
 // TRACE sends the rays, TEMPORAL adds the result to that of the earlier frames, and SPATIAL smooths
 // what noise is left.
+//
+// REFLECT adds to a reflection pass of the game what isn't on the screen. The triangles have no
+// material, so LEARN keeps the color of those that are on the screen for when they no longer are.
+// When it gets darker or the light changes its color, ADJUST does that to all of them.
+//
+// The rays for occlusion can bring the color of what they hit, too. That is the light that bounces
+// off it, and ADD puts it on the picture.
+//
+// Some objects are on the screen but not in the shadow map. PLACE brings their positions from the
+// screen to the world, once, and then rays find them as well.
 
 #version 460
 #extension GL_EXT_samplerless_texture_functions : require
-#if defined(TRACE)
+#if defined(TRACE) || defined(LEARN) || defined(REFLECT)
+#define HAS_RAYS
 #extension GL_EXT_ray_query : require
 #endif
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
-#if defined(TRACE)
+#if defined(HAS_RAYS)
 layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
 #endif
 layout(set = 0, binding = 1) uniform texture2D depth_image;
@@ -34,8 +45,9 @@ layout(set = 0, binding = 5, std140) uniform Constants {
     vec4 view_depth;  // From the world to the distance along the view.
     vec4 fade;        // Offset and scale of the distance where shadows fade, and to what.
     ivec4 size;       // Width, height, frame, whether to start over.
-    ivec4 counts;     // Cascades, rays for the sun, rays for occlusion.
-    vec4 occlusion;   // Length of the rays, and how far off the surface all rays start.
+    ivec4 counts;     // Cascades, rays for the sun, rays for occlusion, whether these bring light.
+    vec4 occlusion;   // Length of the rays, how far off the surface all start, length with light.
+    mat4 to_screen;   // From the world to the position on the screen and depth.
 };
 // Sun, occlusion, how many frames are in them, and the distance from the eye.
 layout(set = 0, binding = 6, rgba16f) uniform readonly image2D source;
@@ -44,10 +56,58 @@ layout(set = 0, binding = 8, rgba16f) uniform readonly image2D history;
 layout(set = 0, binding = 9, r8) uniform writeonly image2D sun_result;
 layout(set = 0, binding = 10, r8) uniform writeonly image2D occlusion_result;
 
+#if defined(HAS_RAYS)
+// Where the list of each geometry starts and how long it is. Such a list has the first triangle of
+// every draw, and where its colors are. For the objects that aren't in the shadow map, where their
+// colors are comes right after that.
+layout(set = 0, binding = 11, std430) readonly buffer Meshes {
+    uint meshes[];
+};
+#endif
+#if defined(HAS_RAYS) || defined(ADJUST)
+// One for the whole mesh, and then one for every triangle. Those that nobody saw yet are zero. They
+// are kept as they were when the light was one, and are never at the start.
+layout(set = 0, binding = 12, std430) buffer Colors {
+    vec4 light; // Zero at first.
+    ivec4 change; // Sum of the logarithms, and how many there are.
+    uint colors[];
+};
+const float ChangeScale = 256.0;
+
+vec3 Light() {
+    return light.a == 0.0 ? vec3(1.0) : light.rgb;
+}
+#endif
+#if defined(LEARN) || defined(REFLECT)
+layout(set = 0, binding = 13) uniform texture2D lit_image;  // Of the last frame, moved to this one.
+layout(set = 0, binding = 14) uniform texture2D game_image; // The reflections of the game.
+layout(set = 0, binding = 15) uniform texture2D mask_image; // Or how far it is without the water.
+#elif defined(ADD)
+layout(set = 0, binding = 13) uniform texture2D albedo_image; // And how open the surface is.
+layout(set = 0, binding = 14) uniform texture2D game_image;   // What the light is added to.
+layout(set = 0, binding = 15) uniform texture2D material_image;
+#endif
+// The light that bounced off something, next to the images above.
+layout(set = 0, binding = 16, rgba16f) uniform readonly image2D bounce_source;
+layout(set = 0, binding = 17, rgba16f) uniform writeonly image2D bounce_result;
+layout(set = 0, binding = 18, rgba16f) uniform readonly image2D bounce_history;
+
+#if defined(PLACE)
+layout(set = 0, binding = 12, std430) buffer Positions {
+    vec4 positions[];
+};
+layout(push_constant) uniform Place {
+    vec4 rows[3]; // To the world, from x, y and w on the screen.
+    uint num_positions;
+};
+#else
 layout(push_constant) uniform Step {
     int stride; // Between the pixels that SPATIAL looks at.
     int is_last;
+    float far;  // Unit of the distances in mask_image. Zero when that is a mask.
+    int num_rays;
 };
+#endif
 
 const float Pi = 3.14159265;
 const float MaxInside = 1.0; // In metres.
@@ -71,7 +131,7 @@ vec3 Normal(ivec2 pixel) {
     return normalize(vec3(n, z));
 }
 
-#if defined(TRACE)
+#if defined(HAS_RAYS)
 
 uint random_state;
 
@@ -109,12 +169,20 @@ bool IsHole(vec3 world, int cascade) {
     return texelFetch(shadow_map, ivec3(texel, cascade), 0).x > position.z + 0.15 * per_metre;
 }
 
+const int MaxCascades = 4;
+const uint Others = 1u << MaxCascades; // The objects that aren't in the shadow map.
+
 bool hit_inside; // Whether the last ray ended at the inner side of a solid model.
+int hit_object;  // The cascade, or one of the others after these.
+int hit_geometry;
+int hit_triangle;
 
 // Returns how far the ray gets, or a negative number when nothing is in its way.
-float Trace(vec3 origin, vec3 direction, float length, int cascade, uint flags) {
+float Trace(vec3 origin, vec3 direction, float start, float length, int cascade, uint others,
+            uint flags) {
     rayQueryEXT query;
-    rayQueryInitializeEXT(query, scene, flags, 1u << cascade, origin, 0.0, direction, length);
+    rayQueryInitializeEXT(query, scene, flags, 1u << cascade | others, origin, start, direction,
+                          length);
     while (rayQueryProceedEXT(query)) {
         if (rayQueryGetIntersectionTypeEXT(query, false) ==
             gl_RayQueryCandidateIntersectionTriangleEXT) {
@@ -127,24 +195,15 @@ float Trace(vec3 origin, vec3 direction, float length, int cascade, uint flags) 
     if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
         return -1.0;
     }
-    hit_inside = rayQueryGetIntersectionGeometryIndexEXT(query, true) == 0 &&
-                 !rayQueryGetIntersectionFrontFaceEXT(query, true);
+    hit_object = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true);
+    hit_geometry = rayQueryGetIntersectionGeometryIndexEXT(query, true);
+    hit_triangle = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
+    hit_inside = hit_geometry == 0 && !rayQueryGetIntersectionFrontFaceEXT(query, true);
     return rayQueryGetIntersectionTEXT(query, true);
 }
 
-void main() {
-    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(pixel, size.xy))) {
-        return;
-    }
-    const float depth = texelFetch(depth_image, pixel, 0).x;
-    if (depth == 1.0) {
-        imageStore(result, pixel, vec4(1.0, 1.0, 1.0, 0.0));
-        return;
-    }
-    const vec3 position = WorldPosition(pixel, depth);
-    const float distance = length(position - eye.xyz);
-
+// The smallest cascade that has this position. There may be none.
+int FindCascade(vec3 position) {
     int cascade = 0;
     for (; cascade < counts.x; ++cascade) {
         const vec3 inside = ShadowPosition(position, cascade);
@@ -152,6 +211,84 @@ void main() {
             break;
         }
     }
+    return cascade;
+}
+
+// The shadow map has simpler models than the screen. What is seen can be inside of them, and then
+// the rays have to start where that ends.
+vec3 RayOrigin(vec3 position, vec3 normal, float distance, int cascade) {
+    const vec3 origin = position + normal * (occlusion.y + occlusion.z * distance);
+    const float inside = Trace(origin, normal, 0.0, MaxInside, cascade, 0u, gl_RayFlagsNoneEXT);
+    return inside >= 0.0 && hit_inside ? origin + normal * (inside + occlusion.y) : origin;
+}
+
+// Where the colors of the triangle that was hit last and of its mesh are. Zero when nowhere.
+uvec2 FindColors() {
+    if (hit_object >= MaxCascades) {
+        const uint mesh = meshes[2 * 3 * MaxCascades + hit_object - MaxCascades];
+        return mesh == 0u ? uvec2(0u) : uvec2(mesh + 1u + uint(hit_triangle), mesh);
+    }
+    const uint list = 2u * uint(3 * hit_object + hit_geometry);
+    const uint first = meshes[list];
+    uint low = 0u;
+    uint high = meshes[list + 1u];
+    if (high == 0u) {
+        return uvec2(0u);
+    }
+    const uint triangle = uint(hit_triangle);
+    while (high - low > 1u) {
+        const uint middle = (low + high) / 2u;
+        if (meshes[first + 2u * middle] <= triangle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    const uint mesh = meshes[first + 2u * low + 1u];
+    return mesh == 0u ? uvec2(0u) : uvec2(mesh + 1u + triangle - meshes[first + 2u * low], mesh);
+}
+
+vec3 Unpack(uint bits) {
+    return vec3(bits & 511u, bits >> 9 & 511u, bits >> 18 & 511u) *
+           exp2(float(int(bits >> 27) - 24));
+}
+
+// The color of the triangle that was hit last, that of its mesh, or a negative one.
+vec3 HitColor() {
+    const uvec2 found = FindColors();
+    if (found.x == 0u) {
+        return vec3(-1.0);
+    }
+    const uint bits = colors[found.x] != 0u ? colors[found.x] : colors[found.y];
+    return bits != 0u ? Unpack(bits) * Light() : vec3(-1.0);
+}
+
+// Keeps a few very bright spots from making noise, like the game does in its reflections.
+vec3 Calm(vec3 color) {
+    return color / max(1.0, 0.25 * max(color.r, max(color.g, color.b)));
+}
+
+#endif
+
+#if defined(TRACE)
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, size.xy))) {
+        return;
+    }
+    const float depth = texelFetch(depth_image, pixel, 0).x;
+    if (counts.w != 0) {
+        imageStore(bounce_result, pixel, vec4(0.0));
+    }
+    if (depth == 1.0) {
+        imageStore(result, pixel, vec4(1.0, 1.0, 1.0, 0.0));
+        return;
+    }
+    const vec3 position = WorldPosition(pixel, depth);
+    const float distance = length(position - eye.xyz);
+
+    const int cascade = FindCascade(position);
     if (cascade == counts.x) {
         imageStore(result, pixel, vec4(1.0, 1.0, 1.0, distance));
         return;
@@ -160,13 +297,7 @@ void main() {
     random_state = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uint(size.z) * 26699u;
     Random();
     const vec3 normal = Normal(pixel);
-    // The shadow map has simpler models than the screen. What is seen can be inside of them, and then
-    // the rays have to start where that ends.
-    vec3 origin = position + normal * (occlusion.y + occlusion.z * distance);
-    const float inside = Trace(origin, normal, MaxInside, cascade, gl_RayFlagsNoneEXT);
-    if (inside >= 0.0 && hit_inside) {
-        origin += normal * (inside + occlusion.y);
-    }
+    const vec3 origin = RayOrigin(position, normal, distance, cascade);
 
     float light = 0.0;
     if (counts.y > 0 && dot(normal, sun.xyz) > 0.0) {
@@ -176,15 +307,19 @@ void main() {
             const float radius = sqrt((float(i) + Random()) / float(counts.y)) * sun.w;
             const vec3 direction =
                 normalize(basis * vec3(cos(angle) * radius, sin(angle) * radius, 1.0));
-            if (Trace(origin, direction, 2000.0, cascade, gl_RayFlagsTerminateOnFirstHitEXT) <
-                0.0) {
+            if (Trace(origin, direction, 0.0, 2000.0, cascade, 0u,
+                      gl_RayFlagsTerminateOnFirstHitEXT) < 0.0) {
                 light += 1.0;
             }
         }
         light /= float(counts.y);
     }
 
+    // What is in the way takes the light of the surroundings, the less the further away it is. When
+    // its color is known, its own light comes instead, and that can be from further away.
+    const float reach = counts.w != 0 ? occlusion.w : occlusion.x;
     float occluded = 0.0;
+    vec3 bounced = vec3(0.0);
     const mat3 basis = Basis(normal);
     for (int i = 0; i < counts.z; ++i) {
         const float angle = 2.0 * Pi * Random();
@@ -192,27 +327,307 @@ void main() {
         const float radius = sqrt(square);
         const vec3 direction =
             basis * vec3(cos(angle) * radius, sin(angle) * radius, sqrt(1.0 - square));
-        const float t = Trace(origin, direction, occlusion.x, cascade, gl_RayFlagsNoneEXT);
+        const float t =
+            Trace(origin, direction, 0.0, reach, cascade, Others, gl_RayFlagsNoneEXT);
         if (t >= 0.0) {
-            const float near = 1.0 - t / occlusion.x;
+            const vec3 color = counts.w != 0 ? HitColor() : vec3(-1.0);
+            const float near = max(1.0 - t / (color.r >= 0.0 ? reach : occlusion.x), 0.0);
             occluded += near * (2.0 - near);
+            bounced += near * (2.0 - near) * Calm(max(color, 0.0));
         }
+    }
+    if (counts.w != 0) {
+        imageStore(bounce_result, pixel, vec4(bounced / float(counts.z), 0.0));
     }
     imageStore(result, pixel,
                vec4(light, 1.0 - occluded / float(max(counts.z, 1)), 1.0, distance));
 }
 
+#elif defined(LEARN) || defined(REFLECT)
+
+vec3 LitColor(vec2 place) {
+    const ivec2 lit_size = textureSize(lit_image, 0);
+    const vec3 color =
+        texelFetch(lit_image, clamp(ivec2(place * vec2(lit_size)), ivec2(0), lit_size - 1), 0).rgb;
+    return any(isnan(color)) || any(isinf(color)) ? vec3(0.0) : color;
+}
+
+#if defined(LEARN)
+
+// Three times nine bits and an exponent. The result is never zero.
+uint Pack(vec3 color) {
+    const float most = max(max(color.r, color.g), max(color.b, 1e-4));
+    const int exponent = clamp(int(floor(log2(most))) + 16, 1, 31);
+    const uvec3 bits = min(uvec3(color * exp2(float(24 - exponent)) + 0.5), uvec3(511u));
+    return bits.r | bits.g << 9 | bits.b << 18 | uint(exponent) << 27;
+}
+
+void Learn(uint index, vec3 color, float share) {
+    const uint before = colors[index];
+    colors[index] = Pack(before == 0u ? color : mix(Unpack(before), color, share));
+}
+
+void main() {
+    // One pixel of every block of eight by eight.
+    const ivec2 block = ivec2(gl_GlobalInvocationID.xy);
+    random_state = uint(block.x) * 1973u + uint(block.y) * 9277u + uint(size.z) * 26699u;
+    Random();
+    const int x = int(Random() * 8.0);
+    const ivec2 pixel = block * 8 + ivec2(x, int(Random() * 8.0));
+    if (any(greaterThanEqual(pixel, size.xy))) {
+        return;
+    }
+    const float depth = texelFetch(depth_image, pixel, 0).x;
+    if (depth == 1.0) {
+        return;
+    }
+    const vec3 position = WorldPosition(pixel, depth);
+    const int cascade = FindCascade(position);
+    if (cascade == counts.x) {
+        return;
+    }
+    const float distance = length(position - eye.xyz);
+    const float t = Trace(eye.xyz, (position - eye.xyz) / distance, 0.0, distance * 1.1, cascade,
+                          Others, gl_RayFlagsNoneEXT);
+    if (t < 0.0 || abs(t - distance) > 0.03 + 0.01 * distance) {
+        return;
+    }
+    const uvec2 found = FindColors();
+    if (found.x != 0u) {
+        const vec3 color = LitColor((vec2(pixel) + 0.5) / vec2(size.xy)) / Light();
+        const uint before = colors[found.x];
+        // Further away it would be the fog that changes, as one comes closer.
+        if (before != 0u && distance < 15.0) {
+            const vec3 more = log2(max(color, vec3(1e-4)) / max(Unpack(before), vec3(1e-4)));
+            const ivec3 parts = ivec3(clamp(more, -4.0, 4.0) * ChangeScale);
+            atomicAdd(change.x, parts.x);
+            atomicAdd(change.y, parts.y);
+            atomicAdd(change.z, parts.z);
+            atomicAdd(change.w, 1);
+        }
+        Learn(found.x, color, 0.3);
+        Learn(found.y, color, 0.02);
+    }
+}
+
+#else
+
+// How far a ray goes until it leaves a cascade.
+float LengthInside(vec3 origin, vec3 direction, int cascade) {
+    const vec2 from = 2.0 * ShadowPosition(origin, cascade).xy - 1.0;
+    const vec2 step = 2.0 * ShadowPosition(origin + direction, cascade).xy - 1.0 - from;
+    const vec2 far = (vec2(step.x < 0.0 ? -0.99 : 0.99, step.y < 0.0 ? -0.99 : 0.99) - from) /
+                     mix(step, vec2(1e-6), lessThan(abs(step), vec2(1e-6)));
+    return max(min(far.x, far.y), 0.0);
+}
+
+// Where a position is on the screen, from zero to one. Outside of that when it isn't on it.
+vec2 PlaceOnScreen(vec3 position) {
+    const vec4 clip = to_screen * vec4(position, 1.0);
+    return clip.w > 0.0 ? (clip.xy / clip.w * viewport.xz + viewport.yw) / vec2(size.xy)
+                        : vec2(-1.0);
+}
+
+bool IsOnScreen(vec2 place) {
+    return all(greaterThan(place, vec2(0.0))) && all(lessThan(place, vec2(1.0)));
+}
+
+// How far a position is behind what the screen shows there. It is far in front of the sky.
+float DepthBehindScreen(vec3 position, vec2 place) {
+    const ivec2 pixel = ivec2(place * vec2(size.xy));
+    const float depth = texelFetch(depth_image, pixel, 0).x;
+    return depth == 1.0 ? -1e6
+                        : length(position - eye.xyz) - length(WorldPosition(pixel, depth) - eye.xyz);
+}
+
+// Follows a ray to where it goes behind something that the screen shows, but no further than the
+// end. Returns that place, or a negative one.
+vec2 FollowOnScreen(vec3 origin, vec3 direction, float start, float end, int steps) {
+    // Steps of the same size on the screen, from where the ray starts to the edge.
+    const float w_step = dot(vec4(to_screen[0].w, to_screen[1].w, to_screen[2].w, 0.0),
+                             vec4(direction, 0.0));
+    const vec3 first = origin + direction * start;
+    const float w_first = (to_screen * vec4(first, 1.0)).w;
+    float whole = end - start;
+    if (w_step < 0.0) {
+        whole = min(whole, (0.05 - w_first) / w_step);
+    }
+    if (w_first < 0.05 || whole <= 0.0) {
+        return vec2(-1.0);
+    }
+    const float w_last = w_first + w_step * whole;
+    const vec2 from = PlaceOnScreen(first);
+    const vec2 way = PlaceOnScreen(first + direction * whole) - from;
+    const vec2 to_edge = (mix(vec2(1.0), vec2(0.0), lessThan(way, vec2(0.0))) - from) /
+                         mix(way, vec2(1e-6), lessThan(abs(way), vec2(1e-6)));
+    const float share = clamp(min(to_edge.x, to_edge.y), 0.0, 1.0);
+
+    const float offset = Random();
+    float before = start;
+    float behind_before = -1.0;
+    for (int i = 0; i < steps; ++i) {
+        const float s = share * (float(i) + offset) / float(steps);
+        float now = start + whole * s * w_first / mix(w_last, w_first, s);
+        vec2 place = PlaceOnScreen(origin + direction * now);
+        if (!IsOnScreen(place)) {
+            return vec2(-1.0);
+        }
+        const float behind = DepthBehindScreen(origin + direction * now, place);
+        if (behind >= 0.0 && behind_before < 0.0 && behind < 0.3 + 1.5 * (now - before)) {
+            const float distance = length(origin + direction * now - eye.xyz);
+            for (int j = 0; j < 6; ++j) {
+                const float middle = (before + now) / 2.0;
+                const vec2 middle_place = PlaceOnScreen(origin + direction * middle);
+                if (DepthBehindScreen(origin + direction * middle, middle_place) >= 0.0) {
+                    now = middle;
+                    place = middle_place;
+                } else {
+                    before = middle;
+                }
+            }
+            // It may have been the edge of something that the ray passes far behind.
+            if (DepthBehindScreen(origin + direction * now, place) < 0.1 + 0.01 * distance) {
+                return place;
+            }
+            behind_before = 1.0;
+        } else {
+            behind_before = behind;
+        }
+        before = now;
+    }
+    return vec2(-1.0);
+}
+
+// The color of what a ray hits, or a negative one when it leaves or nobody knows.
+vec3 Look(vec3 origin, vec3 direction, int cascade) {
+    const float Furthest = 2000.0;
+    float t = -1.0;
+    float start = 0.0;
+    for (;; ++cascade) {
+        const bool is_last = cascade + 1 >= counts.x;
+        const float end =
+            is_last ? Furthest : max(LengthInside(origin, direction, cascade), start);
+        t = Trace(origin, direction, start, end, cascade, Others, gl_RayFlagsNoneEXT);
+        if (t >= 0.0 || is_last) {
+            break;
+        }
+        start = end;
+    }
+    const vec3 color = t < 0.0 ? vec3(-1.0) : HitColor();
+
+    // What the screen shows is better, and it also has what isn't in the shadow map. The model that
+    // was hit is simpler than what is seen, and that can be a bit further away.
+    const float distance = length(origin + direction * t - eye.xyz);
+    const float reach = 0.3 + 0.03 * distance;
+    vec2 place = FollowOnScreen(origin, direction, 0.0, t < 0.0 ? Furthest : t + reach, 40);
+    if (place.x < 0.0 && t >= 0.0) {
+        place = FollowOnScreen(origin, direction, max(t - reach, 0.0), t + reach, 12);
+    }
+    if (place.x < 0.0) {
+        return color;
+    }
+    const vec2 to_edge = min(place, 1.0 - place);
+    const float share = color.r < 0.0 ? 1.0 : min(min(to_edge.x, to_edge.y) * 20.0, 1.0);
+    return mix(color, LitColor(place), share);
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 result_size = imageSize(result);
+    if (any(greaterThanEqual(pixel, result_size))) {
+        return;
+    }
+    const vec4 game = texelFetch(game_image, pixel, 0);
+    imageStore(result, pixel, game);
+
+    const vec2 place = (vec2(pixel) + 0.5) / vec2(result_size);
+    const ivec2 full = ivec2(place * vec2(size.xy));
+    const float depth = texelFetch(depth_image, full, 0).x;
+    if (depth == 1.0) {
+        return;
+    }
+    const vec3 position = WorldPosition(full, depth);
+    const vec3 normal = Normal(full);
+    const float distance = length(position - eye.xyz);
+    const float mask = texelFetch(mask_image, ivec2(place * vec2(textureSize(mask_image, 0))), 0).x;
+    float share = 1.0;
+    float spread = 0.0;
+    if (far != 0.0) {
+        // Without the water it is further.
+        const float along = abs(dot(view_depth.xyz, position) + view_depth.w);
+        if (abs(mask * far) < along * 1.0005) {
+            return;
+        }
+    } else {
+        // The rules of the game.
+        const float roughness = texelFetch(normal_image, full, 0).w;
+        share = clamp(2.0 - 8.0 * roughness, 0.0, 1.0);
+        spread = roughness * roughness;
+        if (mask < 0.195 || share == 0.0) {
+            return;
+        }
+    }
+    const int cascade = FindCascade(position);
+    if (cascade == counts.x) {
+        return;
+    }
+
+    random_state = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uint(size.z) * 26699u;
+    Random();
+    const vec3 view = (position - eye.xyz) / distance;
+    const vec3 origin = far != 0.0
+                            ? position + normal * (occlusion.y + occlusion.z * distance)
+                            : RayOrigin(position, normal, distance, cascade);
+    const mat3 basis = Basis(normal);
+    vec3 sum = vec3(0.0);
+    float found = 0.0;
+    const int rays = spread == 0.0 ? 1 : num_rays;
+    for (int i = 0; i < rays; ++i) {
+        // Small mirrors that are turned a little.
+        const float angle = 2.0 * Pi * Random();
+        const float part = (float(i) + Random()) / float(rays);
+        const float slope = spread * sqrt(part / max(1.0 - part, 0.02));
+        const vec3 mirror =
+            normalize(basis * vec3(cos(angle) * slope, sin(angle) * slope, 1.0));
+        const vec3 direction = reflect(view, mirror);
+        if (dot(direction, normal) <= 0.0) {
+            continue;
+        }
+        const vec3 color = Look(origin, direction, cascade);
+        if (color.r >= 0.0) {
+            sum += Calm(color);
+            found += 1.0;
+        }
+    }
+    if (found > 0.0) {
+        const float hit = found / float(rays);
+        const vec4 traced = vec4(sum / found * share, 1.0 - share);
+        imageStore(result, pixel, mix(game, traced, hit));
+    }
+}
+
+#endif
+
 #elif defined(TEMPORAL)
+
+void Store(ivec2 pixel, vec4 value, vec3 bounce) {
+    imageStore(result, pixel, value);
+    if (counts.w != 0) {
+        imageStore(bounce_result, pixel, vec4(bounce, 0.0));
+    }
+}
 
 void main() {
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, size.xy))) {
         return;
     }
+    const bool has_bounce = counts.w != 0;
     const vec4 now = imageLoad(source, pixel);
+    const vec3 bounce_now = has_bounce ? imageLoad(bounce_source, pixel).rgb : vec3(0.0);
     const float depth = texelFetch(depth_image, pixel, 0).x;
     if (depth == 1.0 || size.w != 0) {
-        imageStore(result, pixel, now);
+        Store(pixel, now, bounce_now);
         return;
     }
 
@@ -230,21 +645,31 @@ void main() {
     // What the pixels around it have limits what can still be true of the past.
     vec2 mean = vec2(0.0);
     vec2 squares = vec2(0.0);
+    vec3 bounce_mean = vec3(0.0);
+    vec3 bounce_squares = vec3(0.0);
     for (int y = -2; y <= 2; ++y) {
         for (int x = -2; x <= 2; ++x) {
-            const vec2 near =
-                imageLoad(source, clamp(pixel + ivec2(x, y), ivec2(0), size.xy - 1)).xy;
+            const ivec2 place = clamp(pixel + ivec2(x, y), ivec2(0), size.xy - 1);
+            const vec2 near = imageLoad(source, place).xy;
             mean += near;
             squares += near * near;
+            if (has_bounce) {
+                const vec3 bounce = imageLoad(bounce_source, place).rgb;
+                bounce_mean += bounce;
+                bounce_squares += bounce * bounce;
+            }
         }
     }
     mean /= 25.0;
     const vec2 deviation = sqrt(max(squares / 25.0 - mean * mean, 0.0));
+    bounce_mean /= 25.0;
+    const vec3 bounce_deviation = sqrt(max(bounce_squares / 25.0 - bounce_mean * bounce_mean, 0.0));
 
     const float expected = length(position - previous_eye.xyz);
     const vec2 corner = floor(before - 0.5);
     const vec2 part = before - 0.5 - corner;
     vec3 past = vec3(0.0);
+    vec3 bounce_past = vec3(0.0);
     float weight = 0.0;
     for (int i = 0; i < 4; ++i) {
         const ivec2 offset = ivec2(i & 1, i >> 1);
@@ -259,15 +684,21 @@ void main() {
         const vec2 share = mix(1.0 - part, part, vec2(offset));
         weight += share.x * share.y;
         past += texel.xyz * share.x * share.y;
+        if (has_bounce) {
+            bounce_past += imageLoad(bounce_history, near).rgb * share.x * share.y;
+        }
     }
     if (weight < 0.01) {
-        imageStore(result, pixel, now);
+        Store(pixel, now, bounce_now);
         return;
     }
     past /= weight;
     past.xy = clamp(past.xy, mean - deviation - 0.02, mean + deviation + 0.02);
+    bounce_past = clamp(bounce_past / weight, bounce_mean - 1.5 * bounce_deviation,
+                        bounce_mean + 1.5 * bounce_deviation);
     const float frames = min(past.z + 1.0, 24.0);
-    imageStore(result, pixel, vec4(mix(past.xy, now.xy, 1.0 / frames), frames, now.w));
+    Store(pixel, vec4(mix(past.xy, now.xy, 1.0 / frames), frames, now.w),
+          mix(bounce_past, bounce_now, 1.0 / frames));
 }
 
 #elif defined(SPATIAL)
@@ -277,7 +708,9 @@ void main() {
     if (any(greaterThanEqual(pixel, size.xy))) {
         return;
     }
+    const bool has_bounce = counts.w != 0;
     vec4 center = imageLoad(source, pixel);
+    vec3 bounce = has_bounce ? imageLoad(bounce_source, pixel).rgb : vec3(0.0);
     const float depth = texelFetch(depth_image, pixel, 0).x;
     if (depth != 1.0) {
         const vec3 position = WorldPosition(pixel, depth);
@@ -286,6 +719,8 @@ void main() {
         const float tolerance = 0.15 + 1.0 / center.z;
         vec2 sum = center.xy * 4.0;
         vec2 weights = vec2(4.0);
+        vec3 bounce_sum = bounce * 4.0;
+        float bounce_weights = 4.0;
         for (int y = -1; y <= 1; ++y) {
             for (int x = -1; x <= 1; ++x) {
                 const ivec2 near = pixel + ivec2(x, y) * stride;
@@ -305,14 +740,22 @@ void main() {
                 const vec2 alike = exp(-abs(texel.xy - center.xy) / tolerance);
                 sum += texel.xy * weight * alike;
                 weights += weight * alike;
+                if (has_bounce) {
+                    bounce_sum += imageLoad(bounce_source, near).rgb * weight;
+                    bounce_weights += weight;
+                }
             }
         }
         center.xy = sum / weights;
+        bounce = bounce_sum / bounce_weights;
         if (is_last != 0) {
             const float along = dot(view_depth.xyz, position) + view_depth.w;
             const float faded = clamp((fade.x + along) * fade.y, 0.0, 1.0);
             center.x = mix(center.x, fade.z, faded);
         }
+    }
+    if (has_bounce) {
+        imageStore(bounce_result, pixel, vec4(bounce, 0.0));
     }
     if (is_last != 0) {
         imageStore(sun_result, pixel, vec4(center.x));
@@ -320,6 +763,49 @@ void main() {
     } else {
         imageStore(result, pixel, center);
     }
+}
+
+#elif defined(ADJUST)
+
+void main() {
+    if (gl_LocalInvocationIndex != 0u) {
+        return;
+    }
+    if (change.w >= 64) {
+        const vec3 mean = vec3(change.xyz) / (float(change.w) * ChangeScale);
+        light = vec4(clamp(Light() * exp2(0.5 * mean), 1.0 / 256.0, 256.0), 1.0);
+    }
+    change = ivec4(0);
+}
+
+#elif defined(PLACE)
+
+void main() {
+    const uint i = 64u * gl_WorkGroupID.x + gl_LocalInvocationIndex;
+    if (i < num_positions) {
+        const vec4 position = vec4(positions[i].xyw, 1.0);
+        positions[i] = vec4(dot(rows[0], position), dot(rows[1], position), dot(rows[2], position),
+                            1.0);
+    }
+}
+
+#elif defined(ADD)
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, size.xy))) {
+        return;
+    }
+    const vec4 game = texelFetch(game_image, pixel, 0);
+    const vec4 albedo = texelFetch(albedo_image, pixel, 0);
+    const vec3 material = texelFetch(material_image, pixel, 0).xyz;
+    // The rules of the game: a metal has no color of its own but in what it mirrors.
+    float share = albedo.w;
+    if (material.y <= 1.0 / 255.0) {
+        share *= material.z != 0.0 ? 0.0 : 1.0 - material.x;
+    }
+    const vec3 light = imageLoad(bounce_source, pixel).rgb;
+    imageStore(result, pixel, vec4(game.rgb + albedo.rgb * light * share, game.a));
 }
 
 #endif

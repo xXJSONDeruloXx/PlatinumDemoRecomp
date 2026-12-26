@@ -436,7 +436,7 @@ GraphicsPipeline::GraphicsPipeline(
 GraphicsPipeline::~GraphicsPipeline() = default;
 
 vk::UniquePipeline GraphicsPipeline::MakeCapturePipeline(vk::ShaderModule vertex) const {
-    if (key.num_color_attachments != 0 || !instance.IsVertexInputDynamicState()) {
+    if (!instance.IsVertexInputDynamicState()) {
         return {};
     }
     const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size = {
@@ -474,13 +474,16 @@ vk::UniquePipeline GraphicsPipeline::MakeCapturePipeline(vk::ShaderModule vertex
     const auto depth_format =
         instance.GetSupportedFormat(LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format),
                                     vk::FormatFeatureFlagBits2::eDepthStencilAttachment);
+    const bool has_depth = key.num_color_attachments == 0;
     const vk::PipelineRenderingCreateInfo rendering = {
-        .depthAttachmentFormat = key.z_format != AmdGpu::DepthBuffer::ZFormat::Invalid
-                                     ? depth_format
-                                     : vk::Format::eUndefined,
-        .stencilAttachmentFormat = key.stencil_format != AmdGpu::DepthBuffer::StencilFormat::Invalid
-                                       ? depth_format
-                                       : vk::Format::eUndefined,
+        .depthAttachmentFormat =
+            has_depth && key.z_format != AmdGpu::DepthBuffer::ZFormat::Invalid
+                ? depth_format
+                : vk::Format::eUndefined,
+        .stencilAttachmentFormat =
+            has_depth && key.stencil_format != AmdGpu::DepthBuffer::StencilFormat::Invalid
+                ? depth_format
+                : vk::Format::eUndefined,
     };
     auto [result, capture] = instance.GetDevice().createGraphicsPipelineUnique(
         {}, {

@@ -2,9 +2,9 @@
 
 How rays light the demo, how that works without the game knowing about it, and what could come next.
 
-**Status:** the shadow of the sun and ambient occlusion are traced when *Ray tracing* is on in the Picture tab of the
-settings, or after pressing F9 in the game. It is off by default. Reflections, bounced light and path tracing are
-designs.
+**Status:** the shadow of the sun, ambient occlusion, reflections and light that bounces once are traced when *Ray
+tracing* is on in the Picture tab of the settings, or after pressing F9 in the game. It is off by default. Path tracing
+is a design.
 
 Each kind has a level of its own, which is the number of rays for each pixel:
 
@@ -24,6 +24,13 @@ What changes:
   a wide, soft edge, and a foot on the ground a sharp one. The game blurs all of them by about the same amount.
 - **Corners darken because of what is really there.** The game judges from the depth of the picture alone, and can't know
   what is behind a thing or beside the screen.
+- **Reflections don't end with the picture.** The game can only mirror what is on the screen. With rays, a cliff or a
+  crystal stays in the water when you look down and it leaves the screen.
+- **Lit surfaces light up what is around them**, in their own color.
+
+| The game's own | Traced |
+|---|---|
+| ![Reflections of the screen](images/reflections-off.jpg) | ![Traced reflections](images/reflections-on.jpg) |
 
 ## How the game is lit
 
@@ -34,8 +41,8 @@ names the engine itself gives them:
 |---|---|---|---|
 | `SAOComputeAO_Temporal` | Darkens corners, judged from the depth of the picture | Short rays into the scene | done |
 | `LightDirectionLight main_shadow_only` | Shadow of the sun from three shadow maps | Rays to the sun | done |
-| `SSR_raytraceCS`, `SSR_temporal` | Reflections of what is on the screen | Reflections of the whole scene | |
-| `LightAmbientDiffuse`, `LightAmbientSpecular` | Light from the surroundings, stored in probes | Light that bounces | |
+| `SSR_raytraceCS`, `SSR_temporal` | Reflections of what is on the screen | Reflections of the whole scene | done |
+| `LightAmbientDiffuse`, `LightAmbientSpecular` | Light from the surroundings, stored in probes | Light that bounces once, on top of the probes | done |
 | `LightClusterCS`, `LightPointLight`, `LightSpotLight` | Lamps, sorted into a grid. Few of them cast shadows | A shadow for each lamp | |
 
 The executable also holds shaders for lighting based on points, `PBGIShaders`, and one of them is called
@@ -64,6 +71,16 @@ frame:
 
 No material has to be understood for this, and no object has to be found again in the next frame.
 
+### What the shadow maps don't have
+
+Some things cast no shadow in the game, like the big crystals, and others are too far away for it. Rays would go right
+through them. These come from the draws of the picture. The game only draws them while they are on the screen, but they
+stand still, so their triangles are captured once and kept. The camera of the picture has perspective, and what turns its
+positions back into the world is one small compute pass.
+
+A kept object is dropped when the game moves it, when it uses its memory for something else, or when you get to another
+place.
+
 ### Leaves and hair
 
 Their triangles are bigger than what is seen of them, and only their pixel shader knows where the holes are. But it has
@@ -79,6 +96,27 @@ see. A ray along the normal finds that out: when it hits the inner side of a mod
 
 With a single ray to the middle of the sun, the shadow has to be the same as in the shadow map. In a frame of the forest
 both agreed on 98.9 % of the pixels. The rest were mostly edges and places where the simpler models differ.
+
+## Colors for what rays hit
+
+A shadow only needs to know that something is there. A reflection needs its color, and the captured triangles don't have
+one. Decoding the materials would be as much work as decoding the vertex shaders. But the game has already lit
+everything that was on the screen, so the port remembers that:
+
+1. In each frame, one of 64 pixels asks which triangle it shows, and stores its color with that triangle. The next frames
+   refine it. How much triangles that are already known have changed tells how the light has, and that goes for all the
+   others too. So at night the water doesn't mirror a sunny cliff.
+2. When a ray hits a triangle, that is what it sees. When nobody has seen this triangle yet, the average color of its
+   mesh has to do.
+3. A reflected ray looks at the picture first. When what it hits is on the screen, the reflection has all of its detail.
+
+A mesh has the same indices in every frame, and that is how it is found again. The limits of this: something that never
+was on the screen has no color, and then the game's own reflection stays. What was in the shade and is in the sun now
+stays dark until it is seen again. And what the graphics card culls by itself, like ferns and grass, has no colors yet when it is off the
+screen.
+
+**Bounced light** uses the same colors. The rays for ambient occlusion go six metres instead of one and a half, and bring
+back the light of what they hit. That goes on top of the game's light probes, times the color of the surface.
 
 ## Removing the noise
 
@@ -97,12 +135,9 @@ things need work:
 
 ## Next steps
 
-1. **Reflections.** Where a ray hits something on the screen, its color can be taken from there. Elsewhere the material is
-   needed: textures and constants of each draw have to be kept with its triangles.
-2. **Shadows of lamps.** Without the sun there are no shadow maps of it to take triangles from. They have to come from the
+1. **Shadows of lamps.** Without the sun there are no shadow maps of it to take triangles from. They have to come from the
    draws of the picture instead.
-3. **Bounced light.** With materials known, diffuse rays replace the light probes.
-4. **Path tracing.** All light comes from rays, and the game's lighting passes are skipped. It needs every lamp, which the
+2. **Path tracing.** All light comes from rays, and the game's lighting passes are skipped. It needs every lamp, which the
    game keeps in lists (`PointLightParameter`, `SpotLightParameter`) with position, color, range and cone.
 
 ## What it needs

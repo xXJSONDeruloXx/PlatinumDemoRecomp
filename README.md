@@ -13,9 +13,9 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
 - **Any resolution and shape**, ultrawide included, with a render scale from 25 % to 200 %
 - **An interface that fits ultrawide**: in the corners of the screen, or centred as on a 16:9 one
 - **DLSS and FSR** in place of the game's own antialiasing, or that one if you prefer it
-- **Ray traced shadows and ambient occlusion**, if you like, each with levels of its own: shadows of the sun that get
-  softer with distance, and corners that darken by what is really there. F9 switches between the game's look and rays
-  while you play. [How it works](docs/ray-tracing.md)
+- **Ray tracing**, if you like, each part with levels of its own: shadows of the sun that get softer with distance, water
+  that mirrors what is not on the screen, light that bounces off what the sun shines on, and corners that darken by what
+  is really there. F9 switches between the game's look and rays while you play. [How it works](docs/ray-tracing.md)
 - **Frame rates up to 360 FPS**, with the game at its normal speed
 - **Mouse and keyboard**: the mouse turns the camera directly instead of pretending to be a stick, all keys can be
   changed, and names can be typed
@@ -31,6 +31,8 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
 | Shadows of the game | Ray traced |
 |:---:|:---:|
 | ![The game's own shadows](docs/images/rays-off.jpg) | ![Ray traced shadows](docs/images/rays-on.jpg) |
+| **Reflections of the game** | **Ray traced** |
+| ![The water mirrors only what is on the screen](docs/images/reflections-off.jpg) | ![The water mirrors the cliff above the screen as well](docs/images/reflections-on.jpg) |
 
 ![The fight with the Iron Giant](docs/images/boss.webp)
 
@@ -98,7 +100,7 @@ one game, and wouldn't exist without the work of its authors. On top of it come:
 - DLSS and FSR, fed with the game's own motion, depth and camera jitter
 - fixes to the runtime for wrong pictures, flicker and crashes that this game showed
 - the settings menu, button prompts, mouse input and key bindings
-- ray tracing, against the triangles that the game draws into its shadow maps
+- ray tracing, against the triangles that the game draws into its shadow maps and its picture
 - a translation of the shaders ahead of time. The port brings a list of the graphics states that whole playthroughs went
   through, finds the shaders for them in your copy of the game, and keeps the result. What the list lacks is translated
   when it is first used

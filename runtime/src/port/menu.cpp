@@ -558,6 +558,12 @@ private:
                    "Sharp at your feet and softer further away. Higher levels have less noise.");
             Choice("Traced ambient occlusion", settings.ray_traced_occlusion, levels,
                    "The soft shade in corners and under things. Higher levels have less noise.");
+            Choice("Traced reflections", settings.ray_traced_reflections, levels,
+                   "Water and wet ground also mirror what is not on the screen. Higher levels have "
+                   "less noise.");
+            Choice("Traced bounced light", settings.ray_traced_bounces, levels,
+                   "What the sun shines on lights up what is around it, in its own color. Includes "
+                   "ambient occlusion.");
         }
 
         static constexpr std::array levels{1, 2, 4, 8, 16};

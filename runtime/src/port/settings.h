@@ -32,8 +32,10 @@ struct Settings {
         RaysHigh,
         RaysUltra,
     };
-    int ray_traced_shadows = RaysHigh;   ///< Of the sun.
-    int ray_traced_occlusion = RaysHigh; ///< The soft shade in corners.
+    int ray_traced_shadows = RaysHigh;     ///< Of the sun.
+    int ray_traced_occlusion = RaysHigh;   ///< The soft shade in corners.
+    int ray_traced_reflections = RaysHigh; ///< In water, and in what is wet or polished.
+    int ray_traced_bounces = RaysHigh;     ///< Light that surfaces throw on others. Brings occlusion.
 
     /// Rays for each pixel at a level.
     static constexpr int NumRays(int level) {
