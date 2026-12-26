@@ -193,6 +193,11 @@ public:
         return list_restart && list_restart_features.primitiveTopologyPatchListRestart;
     }
 
+    /// Returns true when shaders can trace rays and the geometry of draws can be captured.
+    bool IsRayTracingSupported() const {
+        return ray_tracing;
+    }
+
     /// Returns true when VK_EXT_provoking_vertex is supported.
     bool IsProvokingVertexSupported() const {
         return provoking_vertex;
@@ -537,6 +542,7 @@ private:
     bool vertex_input_dynamic_state{};
     bool list_restart{};
     bool provoking_vertex{};
+    bool ray_tracing{};
     bool shader_stencil_export{};
     bool image_load_store_lod{};
     bool amd_gcn_shader{};

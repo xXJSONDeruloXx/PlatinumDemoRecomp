@@ -109,6 +109,9 @@ public:
                       const Shader::ShaderParams& params, Shader::Backend::Bindings& binding,
                       const RecordedStage* recorded = nullptr);
 
+    /// Returns the translated vertex shader of a pipeline, or nothing when it isn't stored.
+    static std::vector<u32> LoadVertexCode(const GraphicsPipeline& pipeline);
+
     std::optional<vk::ShaderModule> ReplaceShader(vk::ShaderModule module,
                                                   std::span<const u32> spv_code);
 

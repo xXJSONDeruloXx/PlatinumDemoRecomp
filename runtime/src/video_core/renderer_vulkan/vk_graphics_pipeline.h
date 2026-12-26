@@ -109,6 +109,10 @@ public:
         return key;
     }
 
+    /// Makes a pipeline that takes the same resources and state, and draws nothing. The vertex
+    /// shader is another build of the one of this pipeline. Only for draws into a depth buffer.
+    vk::UniquePipeline MakeCapturePipeline(vk::ShaderModule vertex) const;
+
     /// Gets the attributes and bindings for vertex inputs.
     template <typename Attribute, typename Binding>
     void GetVertexInputs(VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,

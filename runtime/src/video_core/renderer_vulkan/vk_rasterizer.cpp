@@ -44,6 +44,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
       liverpool{liverpool_}, memory{Core::Memory::Instance()},
       pipeline_cache{instance, scheduler, liverpool, buffer_cache.GetSparsePageShift()},
       button_icons{instance, scheduler, runtime}, upscaler{instance, scheduler},
+      ray_tracer{instance, scheduler},
       host_markers_enabled{EmulatorSettings.IsVkHostMarkersEnabled()},
       guest_markers_enabled{EmulatorSettings.IsVkGuestMarkersEnabled()},
       submit_draw_interval{EmulatorSettings.GetSubmitDrawInterval()} {
@@ -204,7 +205,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
 
     PrepareRenderState(pipeline);
-    if (!BindResources(pipeline) || ApplyUpscaler(pipeline)) {
+    if (!BindResources(pipeline) || ApplyUpscaler(pipeline) || ApplyRayTracer(pipeline)) {
         return;
     }
     const auto state = BeginRendering(pipeline);
@@ -229,14 +230,19 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
 
-    if (is_indexed) {
-        cmdbuf.drawIndexed(regs.num_indices, regs.num_instances.NumInstances(), 0,
-                           s32(vertex_offset), instance_offset);
-    } else {
-        cmdbuf.draw(regs.num_indices, regs.num_instances.NumInstances(), vertex_offset,
-                    instance_offset);
-    }
+    const auto draw = [&, vertex_offset, instance_offset](vk::CommandBuffer cmdbuf) {
+        if (is_indexed) {
+            cmdbuf.drawIndexed(regs.num_indices, regs.num_instances.NumInstances(), 0,
+                               s32(vertex_offset), instance_offset);
+        } else {
+            cmdbuf.draw(regs.num_indices, regs.num_instances.NumInstances(), vertex_offset,
+                        instance_offset);
+        }
+    };
+    draw(cmdbuf);
     DebugState.IncDrawCall();
+    CaptureForRays(pipeline, state, regs.num_indices / 3 * 3 * regs.num_instances.NumInstances(),
+                   draw);
 
     ResetBindings(false);
 }
@@ -299,27 +305,30 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
 
-    if (is_indexed) {
-        ASSERT(sizeof(VkDrawIndexedIndirectCommand) == stride);
+    const auto draw = [&, buffer = buffer, base = base](vk::CommandBuffer cmdbuf) {
+        if (is_indexed) {
+            ASSERT(sizeof(VkDrawIndexedIndirectCommand) == stride);
 
-        if (count_address != 0) {
-            cmdbuf.drawIndexedIndirectCount(buffer->Handle(), base, count_buffer->Handle(),
-                                            count_offset, max_count, stride);
+            if (count_address != 0) {
+                cmdbuf.drawIndexedIndirectCount(buffer->Handle(), base, count_buffer->Handle(),
+                                                count_offset, max_count, stride);
+            } else {
+                cmdbuf.drawIndexedIndirect(buffer->Handle(), base, max_count, stride);
+            }
         } else {
-            cmdbuf.drawIndexedIndirect(buffer->Handle(), base, max_count, stride);
-        }
-        DebugState.IncDrawCall();
-    } else {
-        ASSERT(sizeof(VkDrawIndirectCommand) == stride);
+            ASSERT(sizeof(VkDrawIndirectCommand) == stride);
 
-        if (count_address != 0) {
-            cmdbuf.drawIndirectCount(buffer->Handle(), base, count_buffer->Handle(), count_offset,
-                                     max_count, stride);
-        } else {
-            cmdbuf.drawIndirect(buffer->Handle(), base, max_count, stride);
+            if (count_address != 0) {
+                cmdbuf.drawIndirectCount(buffer->Handle(), base, count_buffer->Handle(),
+                                         count_offset, max_count, stride);
+            } else {
+                cmdbuf.drawIndirect(buffer->Handle(), base, max_count, stride);
+            }
         }
-        DebugState.IncDrawCall();
-    }
+    };
+    draw(cmdbuf);
+    DebugState.IncDrawCall();
+    CaptureForRays(pipeline, state, {}, draw);
 
     ResetBindings(false);
 }
@@ -418,6 +427,7 @@ u64 Rasterizer::Flush() {
 void Rasterizer::Finish() {
     scheduler.Finish();
 }
+
 
 void Rasterizer::OnSubmit() {
     buffer_cache.TickFrame();
@@ -550,6 +560,144 @@ bool Rasterizer::ApplyUpscaler(const GraphicsPipeline* pipeline) {
         upscaled_from = texture_cache.GetImage(cb_descs[0].image_id).image_uid;
     }
     return false;
+}
+
+void Rasterizer::CaptureForRays(const GraphicsPipeline* pipeline, const RenderState& state,
+                                std::optional<u32> num_vertices,
+                                const Port::RayTracer::Draw& draw) {
+    if (!sun_shadow_map || !db_desc.image_id ||
+        texture_cache.GetImage(db_desc.image_id).image_uid != *sun_shadow_map ||
+        !ray_tracer.IsEnabled()) {
+        return;
+    }
+    const u32 cascade = db_desc.desc.view_info.range.base.layer;
+    const auto prim_type = pipeline->GetGraphicsKey().prim_type;
+    if (prim_type == AmdGpu::PrimitiveType::RectList) {
+        ray_tracer.StartCascade(cascade); // This clears it.
+        return;
+    }
+    if (prim_type != AmdGpu::PrimitiveType::TriangleList) {
+        return;
+    }
+    const auto& bounds = liverpool->regs.viewports[0];
+    const float width = state.width;
+    const float height = state.height;
+    const Port::RayTracer::Viewport viewport{
+        .scale{bounds.xscale / width, bounds.yscale / height, bounds.zscale},
+        .offset{bounds.xoffset / width, bounds.yoffset / height, bounds.zoffset},
+    };
+    const auto load_code = [&] { return PipelineCache::LoadVertexCode(*pipeline); };
+    if (num_vertices) {
+        const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        ray_tracer.Capture(*pipeline, load_code, cascade, fragment && fragment->has_discard,
+                           *num_vertices, viewport, draw);
+    } else {
+        ray_tracer.BeforeIndirect();
+        auto next = state;
+        next.depth_stencil_attachment.depth_clear = false;
+        next.depth_stencil_attachment.stencil_clear = false;
+        scheduler.BeginRendering(next);
+        ray_tracer.CaptureIndirect(*pipeline, load_code, cascade, viewport, draw);
+    }
+}
+
+bool Rasterizer::ApplyRayTracer(const GraphicsPipeline* pipeline) {
+    using Port::RayTracer;
+    const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    if (!fragment ||
+        (fragment->pgm_hash != RayTracer::OcclusionPass &&
+         fragment->pgm_hash != RayTracer::OcclusionUpsamplePass &&
+         fragment->pgm_hash != RayTracer::SunShadowPass) ||
+        !ray_tracer.IsEnabled()) {
+        return false;
+    }
+    if (fragment->pgm_hash == RayTracer::OcclusionUpsamplePass) {
+        occlusion_id = cb_descs[0].image_id;
+        return false;
+    }
+    const auto& images = stage_image_writes.front(); // The fragment stage comes first.
+    const auto info = [&](u32 index) {
+        return *set_writes[images.first_set_write + index].pImageInfo;
+    };
+    const auto read = [](const Shader::Info& stage, auto& values) {
+        const auto buffer = stage.buffers[0].GetSharp(stage);
+        std::memcpy(values.data(), std::bit_cast<const void*>(buffer.base_address),
+                    std::min<size_t>(sizeof(values), buffer.GetSize()));
+    };
+    if (fragment->pgm_hash == RayTracer::OcclusionPass) {
+        velocity = info(1);
+        normals = info(3);
+        read(*fragment, world_to_view);
+        return false;
+    }
+
+    const auto shadow_map_id = image_bindings[images.first_image_binding + 1].image_id;
+    const auto target_id = cb_descs[0].image_id;
+    if (!shadow_map_id || !target_id || !occlusion_id || !normals.imageView) {
+        return false;
+    }
+    const auto size = [&](VideoCore::ImageId id) {
+        const auto& image = texture_cache.GetImage(id);
+        return vk::Extent2D{image.info.size.width, image.info.size.height};
+    };
+    const auto state = BeginRendering(pipeline);
+    const vk::Extent2D scene_size{state.width, state.height};
+    sun_shadow_map = texture_cache.GetImage(shadow_map_id).image_uid;
+
+    const auto* vertex = pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
+    RayTracer::GameConstants constants{.to_view = world_to_view};
+    read(*fragment, constants.pixel);
+    read(*vertex, constants.vertex);
+    const auto& bounds = liverpool->regs.viewports[0];
+    constants.viewport = {bounds.xscale, bounds.xoffset, bounds.yscale, bounds.yoffset};
+
+    // Clears the target if that is due, so that nothing clears it later.
+    runtime.FlushBarriers();
+    scheduler.BeginRendering(state);
+    const bool traced = ray_tracer.Trace(
+        {
+            .depth = info(0),
+            .normal = normals,
+            .shadow_map = info(1),
+            .velocity = velocity,
+            .size = scene_size,
+            .shadow_map_size = size(shadow_map_id),
+        },
+        constants);
+    normals = vk::DescriptorImageInfo{};
+    if (!traced) {
+        return false;
+    }
+
+    const auto put = [&](vk::Image from, VideoCore::ImageId id) {
+        auto& image = texture_cache.GetImage(id);
+        if (size(id) != scene_size ||
+            image.backing->image.image_ci.format != vk::Format::eR8Unorm) {
+            LOG_WARNING(Render_Vulkan, "Traced picture doesn't fit a {} image of {}x{}",
+                        vk::to_string(image.backing->image.image_ci.format),
+                        image.info.size.width, image.info.size.height);
+            return;
+        }
+        runtime.Transit(&image, vk::ImageLayout::eTransferDstOptimal,
+                        vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite);
+        runtime.FlushBarriers();
+        constexpr vk::ImageSubresourceLayers layers{
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+            .layerCount = 1,
+        };
+        scheduler.CommandBuffer().copyImage(from, vk::ImageLayout::eGeneral, image.GetImage(),
+                                            vk::ImageLayout::eTransferDstOptimal,
+                                            vk::ImageCopy{
+                                                .srcSubresource = layers,
+                                                .dstSubresource = layers,
+                                                .extent{scene_size.width, scene_size.height, 1},
+                                            });
+    };
+    scheduler.EndRendering();
+    put(ray_tracer.SunImage(), target_id);
+    put(ray_tracer.OcclusionImage(), occlusion_id);
+    ResetBindings(false);
+    return true;
 }
 
 void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {

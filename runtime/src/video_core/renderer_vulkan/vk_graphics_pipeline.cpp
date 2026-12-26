@@ -28,6 +28,36 @@ static constexpr std::array LogicalStageToStageBit = {
     vk::ShaderStageFlagBits::eCompute,
 };
 
+using DynamicStates = boost::container::static_vector<vk::DynamicState, 32>;
+
+static DynamicStates GetDynamicStates(const Instance& instance, bool has_vertex_bindings) {
+    DynamicStates dynamic_states = {
+        vk::DynamicState::eViewportWithCount,  vk::DynamicState::eScissorWithCount,
+        vk::DynamicState::eBlendConstants,     vk::DynamicState::eDepthTestEnable,
+        vk::DynamicState::eDepthWriteEnable,   vk::DynamicState::eDepthCompareOp,
+        vk::DynamicState::eDepthBiasEnable,    vk::DynamicState::eDepthBias,
+        vk::DynamicState::eStencilTestEnable,  vk::DynamicState::eStencilReference,
+        vk::DynamicState::eStencilCompareMask, vk::DynamicState::eStencilWriteMask,
+        vk::DynamicState::eStencilOp,          vk::DynamicState::eCullMode,
+        vk::DynamicState::eFrontFace,          vk::DynamicState::eRasterizerDiscardEnable,
+        vk::DynamicState::eLineWidth,          vk::DynamicState::ePrimitiveRestartEnable,
+    };
+
+    if (instance.IsDepthBoundsSupported()) {
+        dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
+        dynamic_states.push_back(vk::DynamicState::eDepthBounds);
+    }
+    if (instance.IsDynamicColorWriteMaskSupported()) {
+        dynamic_states.push_back(vk::DynamicState::eColorWriteMaskEXT);
+    }
+    if (instance.IsVertexInputDynamicState()) {
+        dynamic_states.push_back(vk::DynamicState::eVertexInputEXT);
+    } else if (has_vertex_bindings) {
+        dynamic_states.push_back(vk::DynamicState::eVertexInputBindingStride);
+    }
+    return dynamic_states;
+}
+
 GraphicsPipeline::GraphicsPipeline(
     const Instance& instance, Scheduler& scheduler, DescriptorHeap& desc_heap,
     const Shader::Profile& profile, const GraphicsPipelineKey& key_,
@@ -141,31 +171,7 @@ GraphicsPipeline::GraphicsPipeline(
         .pNext = instance.IsDepthClipControlSupported() ? &clip_control : nullptr,
     };
 
-    boost::container::static_vector<vk::DynamicState, 32> dynamic_states = {
-        vk::DynamicState::eViewportWithCount,  vk::DynamicState::eScissorWithCount,
-        vk::DynamicState::eBlendConstants,     vk::DynamicState::eDepthTestEnable,
-        vk::DynamicState::eDepthWriteEnable,   vk::DynamicState::eDepthCompareOp,
-        vk::DynamicState::eDepthBiasEnable,    vk::DynamicState::eDepthBias,
-        vk::DynamicState::eStencilTestEnable,  vk::DynamicState::eStencilReference,
-        vk::DynamicState::eStencilCompareMask, vk::DynamicState::eStencilWriteMask,
-        vk::DynamicState::eStencilOp,          vk::DynamicState::eCullMode,
-        vk::DynamicState::eFrontFace,          vk::DynamicState::eRasterizerDiscardEnable,
-        vk::DynamicState::eLineWidth,          vk::DynamicState::ePrimitiveRestartEnable,
-    };
-
-    if (instance.IsDepthBoundsSupported()) {
-        dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
-        dynamic_states.push_back(vk::DynamicState::eDepthBounds);
-    }
-    if (instance.IsDynamicColorWriteMaskSupported()) {
-        dynamic_states.push_back(vk::DynamicState::eColorWriteMaskEXT);
-    }
-    if (instance.IsVertexInputDynamicState()) {
-        dynamic_states.push_back(vk::DynamicState::eVertexInputEXT);
-    } else if (!sdata.vertex_bindings.empty()) {
-        dynamic_states.push_back(vk::DynamicState::eVertexInputBindingStride);
-    }
-
+    const auto dynamic_states = GetDynamicStates(instance, !sdata.vertex_bindings.empty());
     const vk::PipelineDynamicStateCreateInfo dynamic_info = {
         .dynamicStateCount = static_cast<u32>(dynamic_states.size()),
         .pDynamicStates = dynamic_states.data(),
@@ -428,6 +434,70 @@ GraphicsPipeline::GraphicsPipeline(
 }
 
 GraphicsPipeline::~GraphicsPipeline() = default;
+
+vk::UniquePipeline GraphicsPipeline::MakeCapturePipeline(vk::ShaderModule vertex) const {
+    if (key.num_color_attachments != 0 || !instance.IsVertexInputDynamicState()) {
+        return {};
+    }
+    const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size = {
+        .requiredSubgroupSize = 64,
+    };
+    const vk::PipelineShaderStageCreateInfo stage = {
+        .pNext = instance.IsSubgroupSize64Supported() ? &subgroup_size : nullptr,
+        .stage = vk::ShaderStageFlagBits::eVertex,
+        .module = vertex,
+        .pName = "main",
+    };
+    const vk::PipelineInputAssemblyStateCreateInfo input_assembly = {
+        .topology = LiverpoolToVK::PrimitiveType(key.prim_type),
+    };
+    const vk::PipelineViewportDepthClipControlCreateInfoEXT clip_control = {
+        .negativeOneToOne = key.clip_space == AmdGpu::ClipSpace::MinusWToW,
+    };
+    const vk::PipelineViewportStateCreateInfo viewports = {
+        .pNext = instance.IsDepthClipControlSupported() ? &clip_control : nullptr,
+    };
+    const vk::PipelineRasterizationStateCreateInfo rasterization = {
+        .lineWidth = 1.0f,
+    };
+    const vk::PipelineMultisampleStateCreateInfo multisampling = {
+        .rasterizationSamples = LiverpoolToVK::NumSamples(
+            key.num_samples, instance.GetColorSampleCounts() & instance.GetDepthSampleCounts()),
+    };
+    constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil = {};
+    constexpr vk::PipelineColorBlendStateCreateInfo blending = {};
+    const auto dynamic_states = GetDynamicStates(instance, false);
+    const vk::PipelineDynamicStateCreateInfo dynamic = {
+        .dynamicStateCount = static_cast<u32>(dynamic_states.size()),
+        .pDynamicStates = dynamic_states.data(),
+    };
+    const auto depth_format =
+        instance.GetSupportedFormat(LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format),
+                                    vk::FormatFeatureFlagBits2::eDepthStencilAttachment);
+    const vk::PipelineRenderingCreateInfo rendering = {
+        .depthAttachmentFormat = key.z_format != AmdGpu::DepthBuffer::ZFormat::Invalid
+                                     ? depth_format
+                                     : vk::Format::eUndefined,
+        .stencilAttachmentFormat = key.stencil_format != AmdGpu::DepthBuffer::StencilFormat::Invalid
+                                       ? depth_format
+                                       : vk::Format::eUndefined,
+    };
+    auto [result, capture] = instance.GetDevice().createGraphicsPipelineUnique(
+        {}, {
+                .pNext = &rendering,
+                .stageCount = 1,
+                .pStages = &stage,
+                .pInputAssemblyState = &input_assembly,
+                .pViewportState = &viewports,
+                .pRasterizationState = &rasterization,
+                .pMultisampleState = &multisampling,
+                .pDepthStencilState = &depth_stencil,
+                .pColorBlendState = &blending,
+                .pDynamicState = &dynamic,
+                .layout = *pipeline_layout,
+            });
+    return result == vk::Result::eSuccess ? std::move(capture) : vk::UniquePipeline{};
+}
 
 template <typename Attribute, typename Binding>
 void GraphicsPipeline::GetVertexInputs(

@@ -534,6 +534,10 @@ private:
                "DLSS where it works and FSR elsewhere.");
         DrawDlssDownload();
 
+        Toggle("Ray tracing", settings.ray_tracing,
+               "Traces the shadow of the sun and the soft shade in corners instead of drawing "
+               "them. Outdoors only. Needs a graphics card with ray tracing.");
+
         static constexpr std::array levels{1, 2, 4, 8, 16};
         int level = static_cast<int>(std::ranges::lower_bound(levels, settings.anisotropy) -
                                      levels.begin());

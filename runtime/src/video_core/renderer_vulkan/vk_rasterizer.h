@@ -6,6 +6,7 @@
 #include "common/recursive_lock.h"
 #include "common/sx_lock.h"
 #include "port/button_icons.h"
+#include "port/ray_tracer.h"
 #include "port/upscaler.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
@@ -133,6 +134,15 @@ private:
     /// one.
     bool ApplyUpscaler(const GraphicsPipeline* pipeline);
 
+    /// Traces rays where the game would draw the shadow of the sun. Returns true when that replaced
+    /// this draw.
+    bool ApplyRayTracer(const GraphicsPipeline* pipeline);
+
+    /// Shows a draw to the ray tracer, after it was done with this state. The number of vertices is
+    /// missing when only the GPU knows it.
+    void CaptureForRays(const GraphicsPipeline* pipeline, const RenderState& state,
+                        std::optional<u32> num_vertices, const Port::RayTracer::Draw& draw);
+
     void BindVertexBuffers(const GraphicsPipeline* pipeline);
     void BindIndexBuffer(u32 index_offset = 0, bool is_indirect = false);
 
@@ -162,6 +172,12 @@ private:
     Port::Upscaler upscaler;
     vk::ImageView upscaled_scene{};
     u64 upscaled_from{}; ///< The uid of the image that the upscaled scene stands in for.
+    Port::RayTracer ray_tracer;
+    vk::DescriptorImageInfo normals{};  ///< What the game's occlusion pass read in this frame.
+    vk::DescriptorImageInfo velocity{};
+    std::array<float, 16> world_to_view{};
+    VideoCore::ImageId occlusion_id{};  ///< And where it went.
+    std::optional<u64> sun_shadow_map{}; ///< The uid of the image.
     const bool host_markers_enabled;
     const bool guest_markers_enabled;
     const u32 submit_draw_interval;

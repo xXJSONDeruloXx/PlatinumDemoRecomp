@@ -24,6 +24,8 @@ struct Settings {
     };
     int upscaler = UpscalerAuto;
 
+    bool ray_tracing = false; ///< Traces the shadow of the sun and ambient occlusion.
+
     // Display. These can change while playing.
     bool fullscreen = true;
     enum VsyncKind {

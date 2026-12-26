@@ -423,6 +423,22 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     return pipeline;
 }
 
+std::vector<u32> PipelineCache::LoadVertexCode(const GraphicsPipeline& pipeline) {
+    constexpr size_t MaxPermutations = 256;
+    const u64 pgm_hash = pipeline.GetStage(SwStage::Vertex).pgm_hash;
+    const u64 perm_hash = pipeline.GetGraphicsKey().stage_hashes[u32(SwStage::Vertex)];
+    std::vector<u32> code;
+    for (size_t perm_idx = 0; perm_idx < MaxPermutations; ++perm_idx) {
+        if (HashCombine(pgm_hash, perm_idx) == perm_hash) {
+            Storage::DataBase::Instance().Load(Storage::BlobType::ShaderBinary,
+                                               fmt::format("{:#018x}_{}", pgm_hash, perm_idx),
+                                               code);
+            break;
+        }
+    }
+    return code;
+}
+
 std::pair<const GraphicsPipeline*, bool> PipelineCache::FindOrMakeGraphicsPipeline() {
     const auto [it, is_new] = graphics_pipelines.try_emplace(graphics_key);
     if (is_new) {

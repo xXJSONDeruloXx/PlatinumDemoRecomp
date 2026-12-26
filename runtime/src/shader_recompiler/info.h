@@ -63,6 +63,7 @@ struct InfoPersistent {
     /// Whether the code reads the instance index divided by a step rate. Only then do the step rates
     /// matter, which are often left over from an earlier draw.
     bool uses_step_rates{true};
+    bool has_discard{};
 
     InfoPersistent() = default;
     InfoPersistent(HwStage hw_stage_, SwStage sw_stage_, u64 pgm_hash_)
@@ -142,7 +143,6 @@ struct Info : InfoPersistent {
 
     VAddr pgm_base;
     bool has_storage_images{};
-    bool has_discard{};
     bool has_image_gather{};
     bool has_image_query{};
     bool has_flatbuf{};

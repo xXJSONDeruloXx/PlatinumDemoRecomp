@@ -25,6 +25,7 @@ void VisitAll(Self& self, Visitor&& visit) {
     visit("render_scale", self.render_scale);
     visit("anisotropy", self.anisotropy);
     visit("upscaler", self.upscaler);
+    visit("ray_tracing", self.ray_tracing);
     visit("fullscreen", self.fullscreen);
     visit("vsync", self.vsync);
     visit("fps_limit", self.fps_limit);

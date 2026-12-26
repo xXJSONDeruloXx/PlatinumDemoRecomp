@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Ambient occlusion and the shadow of the sun, traced against the geometry that the game draws into
+// its shadow map. See port/ray_tracer.h.
+//
+// TRACE sends the rays, TEMPORAL adds the result to that of the earlier frames, and SPATIAL smooths
+// what noise is left.
+
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#if defined(TRACE)
+#extension GL_EXT_ray_query : require
+#endif
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#if defined(TRACE)
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+#endif
+layout(set = 0, binding = 1) uniform texture2D depth_image;
+layout(set = 0, binding = 2) uniform texture2D normal_image;
+layout(set = 0, binding = 3) uniform texture2DArray shadow_map;
+layout(set = 0, binding = 4) uniform texture2D velocity_image;
+layout(set = 0, binding = 5, std140) uniform Constants {
+    mat4 to_world;    // From the position on the screen and depth.
+    mat4 to_previous; // From the world to the screen in the previous frame.
+    mat4 to_shadow;   // From the world to the first cascade.
+    vec4 cascades[4]; // Offset and scale from the first cascade.
+    vec4 cascade_depth_scale;
+    vec4 sun;         // Direction to it, and the tangent of its angular radius.
+    vec4 viewport;    // Scale and offset of x and y.
+    vec4 eye;
+    vec4 previous_eye;
+    vec4 view_depth;  // From the world to the distance along the view.
+    vec4 fade;        // Offset and scale of the distance where shadows fade, and to what.
+    ivec4 size;       // Width, height, frame, whether to start over.
+    ivec4 counts;     // Cascades, rays for the sun, rays for occlusion.
+    vec4 occlusion;   // Length of the rays, and how far off the surface all rays start.
+};
+// Sun, occlusion, how many frames are in them, and the distance from the eye.
+layout(set = 0, binding = 6, rgba16f) uniform readonly image2D source;
+layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 8, rgba16f) uniform readonly image2D history;
+layout(set = 0, binding = 9, r8) uniform writeonly image2D sun_result;
+layout(set = 0, binding = 10, r8) uniform writeonly image2D occlusion_result;
+
+layout(push_constant) uniform Step {
+    int stride; // Between the pixels that SPATIAL looks at.
+    int is_last;
+};
+
+const float Pi = 3.14159265;
+const float MaxInside = 1.0; // In metres.
+
+vec3 WorldPosition(ivec2 pixel, float depth) {
+    const vec2 position = (vec2(pixel) + 0.5 - viewport.yw) / viewport.xz;
+    const vec4 world = to_world * vec4(position, depth, 1.0);
+    return world.xyz / world.w;
+}
+
+// The game keeps world space normals as an octahedron in 24 bits.
+vec3 Normal(ivec2 pixel) {
+    const vec3 bits = texelFetch(normal_image, pixel, 0).xyz;
+    const float middle = 15.9375 * bits.y;
+    vec2 n = vec2(floor(middle) * 0.0004884005 + 1.992674 * bits.x,
+                  fract(middle) * 2.0004885 + 0.12454212 * bits.z) - 1.0;
+    const float z = 1.0 - abs(n.x) - abs(n.y);
+    if (z < 0.0) {
+        n = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    }
+    return normalize(vec3(n, z));
+}
+
+#if defined(TRACE)
+
+uint random_state;
+
+float Random() {
+    random_state = random_state * 747796405u + 2891336453u;
+    const uint word = ((random_state >> ((random_state >> 28u) + 4u)) ^ random_state) * 277803737u;
+    return float((word >> 22u) ^ word) * 2.3283064e-10;
+}
+
+mat3 Basis(vec3 z) {
+    const float s = z.z >= 0.0 ? 1.0 : -1.0;
+    const float a = -1.0 / (s + z.z);
+    const float b = z.x * z.y * a;
+    return mat3(vec3(1.0 + s * z.x * z.x * a, s * b, -s * z.x),
+                vec3(b, s + z.y * z.y * a, -z.y), z);
+}
+
+vec3 ShadowPosition(vec3 world, int cascade) {
+    const vec3 first = (to_shadow * vec4(world, 1.0)).xyz;
+    return (first + cascades[cascade].xyz) *
+           vec3(cascades[cascade].ww, cascade_depth_scale[cascade]);
+}
+
+// Leaves and hair have holes. The shadow map shows where: behind one it is further away than the
+// triangle. Where something else is closer to the sun it can't tell, and the ray is stopped.
+bool IsHole(vec3 world, int cascade) {
+    const vec3 position = ShadowPosition(world, cascade);
+    const ivec2 map_size = textureSize(shadow_map, 0).xy;
+    const ivec2 texel = ivec2(position.xy * vec2(map_size));
+    if (any(lessThan(texel, ivec2(0))) || any(greaterThanEqual(texel, map_size))) {
+        return false;
+    }
+    const float per_metre = length(vec3(to_shadow[0].z, to_shadow[1].z, to_shadow[2].z)) *
+                            cascade_depth_scale[cascade];
+    return texelFetch(shadow_map, ivec3(texel, cascade), 0).x > position.z + 0.15 * per_metre;
+}
+
+bool hit_inside; // Whether the last ray ended at the inner side of a solid model.
+
+// Returns how far the ray gets, or a negative number when nothing is in its way.
+float Trace(vec3 origin, vec3 direction, float length, int cascade, uint flags) {
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, scene, flags, 1u << cascade, origin, 0.0, direction, length);
+    while (rayQueryProceedEXT(query)) {
+        if (rayQueryGetIntersectionTypeEXT(query, false) ==
+            gl_RayQueryCandidateIntersectionTriangleEXT) {
+            const float t = rayQueryGetIntersectionTEXT(query, false);
+            if (!IsHole(origin + direction * t, cascade)) {
+                rayQueryConfirmIntersectionEXT(query);
+            }
+        }
+    }
+    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+        return -1.0;
+    }
+    hit_inside = rayQueryGetIntersectionGeometryIndexEXT(query, true) == 0 &&
+                 !rayQueryGetIntersectionFrontFaceEXT(query, true);
+    return rayQueryGetIntersectionTEXT(query, true);
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, size.xy))) {
+        return;
+    }
+    const float depth = texelFetch(depth_image, pixel, 0).x;
+    if (depth == 1.0) {
+        imageStore(result, pixel, vec4(1.0, 1.0, 1.0, 0.0));
+        return;
+    }
+    const vec3 position = WorldPosition(pixel, depth);
+    const float distance = length(position - eye.xyz);
+
+    int cascade = 0;
+    for (; cascade < counts.x; ++cascade) {
+        const vec3 inside = ShadowPosition(position, cascade);
+        if (all(lessThan(abs(2.0 * inside.xy - 1.0), vec2(0.99))) && inside.z < 1.0) {
+            break;
+        }
+    }
+    if (cascade == counts.x) {
+        imageStore(result, pixel, vec4(1.0, 1.0, 1.0, distance));
+        return;
+    }
+
+    random_state = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uint(size.z) * 26699u;
+    Random();
+    const vec3 normal = Normal(pixel);
+    // The shadow map has simpler models than the screen. What is seen can be inside of them, and then
+    // the rays have to start where that ends.
+    vec3 origin = position + normal * (occlusion.y + occlusion.z * distance);
+    const float inside = Trace(origin, normal, MaxInside, cascade, gl_RayFlagsNoneEXT);
+    if (inside >= 0.0 && hit_inside) {
+        origin += normal * (inside + occlusion.y);
+    }
+
+    float light = 0.0;
+    if (dot(normal, sun.xyz) > 0.0) {
+        const mat3 basis = Basis(sun.xyz);
+        for (int i = 0; i < counts.y; ++i) {
+            const float angle = 2.0 * Pi * Random();
+            const float radius = sqrt((float(i) + Random()) / float(counts.y)) * sun.w;
+            const vec3 direction =
+                normalize(basis * vec3(cos(angle) * radius, sin(angle) * radius, 1.0));
+            if (Trace(origin, direction, 2000.0, cascade, gl_RayFlagsTerminateOnFirstHitEXT) <
+                0.0) {
+                light += 1.0;
+            }
+        }
+        light /= float(counts.y);
+    }
+
+    float occluded = 0.0;
+    const mat3 basis = Basis(normal);
+    for (int i = 0; i < counts.z; ++i) {
+        const float angle = 2.0 * Pi * Random();
+        const float square = (float(i) + Random()) / float(counts.z);
+        const float radius = sqrt(square);
+        const vec3 direction =
+            basis * vec3(cos(angle) * radius, sin(angle) * radius, sqrt(1.0 - square));
+        const float t = Trace(origin, direction, occlusion.x, cascade, gl_RayFlagsNoneEXT);
+        if (t >= 0.0) {
+            const float near = 1.0 - t / occlusion.x;
+            occluded += near * (2.0 - near);
+        }
+    }
+    imageStore(result, pixel,
+               vec4(light, 1.0 - occluded / float(max(counts.z, 1)), 1.0, distance));
+}
+
+#elif defined(TEMPORAL)
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, size.xy))) {
+        return;
+    }
+    const vec4 now = imageLoad(source, pixel);
+    const float depth = texelFetch(depth_image, pixel, 0).x;
+    if (depth == 1.0 || size.w != 0) {
+        imageStore(result, pixel, now);
+        return;
+    }
+
+    const vec3 position = WorldPosition(pixel, depth);
+    const vec2 velocity = texelFetch(velocity_image, pixel, 0).xy;
+    vec2 before;
+    const bool moves = velocity.y != 1.0;
+    if (moves) {
+        before = vec2(pixel) + 0.5 + velocity * vec2(size.xy);
+    } else {
+        const vec4 clip = to_previous * vec4(position, 1.0);
+        before = clip.xy / clip.w * viewport.xz + viewport.yw;
+    }
+
+    // What the pixels around it have limits what can still be true of the past.
+    vec2 mean = vec2(0.0);
+    vec2 squares = vec2(0.0);
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            const vec2 near =
+                imageLoad(source, clamp(pixel + ivec2(x, y), ivec2(0), size.xy - 1)).xy;
+            mean += near;
+            squares += near * near;
+        }
+    }
+    mean /= 25.0;
+    const vec2 deviation = sqrt(max(squares / 25.0 - mean * mean, 0.0));
+
+    const float expected = length(position - previous_eye.xyz);
+    const vec2 corner = floor(before - 0.5);
+    const vec2 part = before - 0.5 - corner;
+    vec3 past = vec3(0.0);
+    float weight = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const ivec2 offset = ivec2(i & 1, i >> 1);
+        const ivec2 near = ivec2(corner) + offset;
+        if (any(lessThan(near, ivec2(0))) || any(greaterThanEqual(near, size.xy))) {
+            continue;
+        }
+        const vec4 texel = imageLoad(history, near);
+        if (abs(texel.w - expected) > (moves ? 0.1 : 0.03) * expected) {
+            continue;
+        }
+        const vec2 share = mix(1.0 - part, part, vec2(offset));
+        weight += share.x * share.y;
+        past += texel.xyz * share.x * share.y;
+    }
+    if (weight < 0.01) {
+        imageStore(result, pixel, now);
+        return;
+    }
+    past /= weight;
+    past.xy = clamp(past.xy, mean - deviation - 0.02, mean + deviation + 0.02);
+    const float frames = min(past.z + 1.0, 24.0);
+    imageStore(result, pixel, vec4(mix(past.xy, now.xy, 1.0 / frames), frames, now.w));
+}
+
+#elif defined(SPATIAL)
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, size.xy))) {
+        return;
+    }
+    vec4 center = imageLoad(source, pixel);
+    const float depth = texelFetch(depth_image, pixel, 0).x;
+    if (depth != 1.0) {
+        const vec3 position = WorldPosition(pixel, depth);
+        const vec3 normal = Normal(pixel);
+        // The more frames there are, the more an edge is to be trusted.
+        const float tolerance = 0.15 + 1.0 / center.z;
+        vec2 sum = center.xy * 4.0;
+        vec2 weights = vec2(4.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                const ivec2 near = pixel + ivec2(x, y) * stride;
+                if ((x == 0 && y == 0) || any(lessThan(near, ivec2(0))) ||
+                    any(greaterThanEqual(near, size.xy))) {
+                    continue;
+                }
+                const float near_depth = texelFetch(depth_image, near, 0).x;
+                if (near_depth == 1.0) {
+                    continue;
+                }
+                const vec4 texel = imageLoad(source, near);
+                const float off_plane = abs(dot(normal, WorldPosition(near, near_depth) - position));
+                const float weight = (x == 0 || y == 0 ? 2.0 : 1.0) *
+                                     exp(-off_plane / (0.003 * center.w + 0.002)) *
+                                     pow(max(dot(normal, Normal(near)), 0.0), 16.0);
+                const vec2 alike = exp(-abs(texel.xy - center.xy) / tolerance);
+                sum += texel.xy * weight * alike;
+                weights += weight * alike;
+            }
+        }
+        center.xy = sum / weights;
+        if (is_last != 0) {
+            const float along = dot(view_depth.xyz, position) + view_depth.w;
+            const float faded = clamp((fade.x + along) * fade.y, 0.0, 1.0);
+            center.x = mix(center.x, fade.z, faded);
+        }
+    }
+    if (is_last != 0) {
+        imageStore(sun_result, pixel, vec4(center.x));
+        imageStore(occlusion_result, pixel, vec4(center.y));
+    } else {
+        imageStore(result, pixel, center);
+    }
+}
+
+#endif
