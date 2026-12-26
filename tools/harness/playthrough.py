@@ -8,6 +8,7 @@ a line and leaves RUN_DIR/stage-NAME.png. After the stage given with --to the ga
 send.py and walk.py; `send.py RUN_DIR quit` ends it. This takes about 20 minutes to the end.
 """
 import argparse
+import math
 import re
 import subprocess
 import sys
@@ -40,11 +41,13 @@ TO_CITADEL = """3470,-700 3479,-700 3493,-703.5 3498,-711 3504.5,-720 3511.5,-73
 3553,-789"""
 ROUND = "mmb f +0.8 lmb*7 +7 rmb*1.5 +1.5"
 ENDING_PLATE = (112.05, -252)
+AROUND_STATUE = "62,-236 75,-228 86,-233"  # It falls in the fight, and lies in the way to the plate.
 
 
 class Playthrough:
     def __init__(self, run, game):
         self.run, self.game, self.begun = run, game, time.monotonic()
+        self.log, self.log_end = run / "stdout.log", 0
 
     def say(self, text):
         print(f"{time.monotonic() - self.begun:6.0f} s  {text}", flush=True)
@@ -83,6 +86,19 @@ class Playthrough:
             if place and is_there(*place):
                 return True
             time.sleep(3)
+        return False
+
+    def wait_for_log(self, words, seconds):
+        """Waits until the log has the words, after what was found in it before."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            with open(self.log, "rb") as file:
+                file.seek(self.log_end)
+                found = file.read().find(words)
+            if found >= 0:
+                self.log_end += found + len(words)
+                return True
+            time.sleep(2)
         return False
 
     def arrived(self, stage):
@@ -151,6 +167,10 @@ class Playthrough:
         self.steps("+1 shot=stage-fight")
         return True
 
+    def on_plate(self):
+        place = self.place()
+        return place is not None and math.dist(place, ENDING_PLATE) < 2.5
+
     def end(self):
         """The last plate works once the giant is beaten. Nobody can walk any more in the film after it."""
         for number in range(1, 41):
@@ -160,10 +180,18 @@ class Playthrough:
             if number % 2:
                 continue
             self.let_go()
-            self.go(f"{ENDING_PLATE[0]},{ENDING_PLATE[1]}")
-            self.steps("+2 shot=stage-plate space +12")
+            to_plate = f"{ENDING_PLATE[0]},{ENDING_PLATE[1]}"
+            self.go(to_plate)
+            if not self.on_plate():
+                self.go(f"{AROUND_STATUE} {to_plate}")
+            self.steps("+2 shot=stage-plate")
             place = self.place()
             self.say(f"round {number}: {place}")
+            if not self.on_plate():
+                continue
+            self.log_end = self.log.stat().st_size
+            self.steps("space +3 space +12")  # The plate asks first, and "Yes" is chosen.
+            place = self.place()
             self.steps("w*1.5 +2")
             if self.place() == place:
                 return True
@@ -171,10 +199,13 @@ class Playthrough:
 
     def title(self):
         """Names the guide, orders the game in a store that is closed, and is back at the title."""
-        time.sleep(100)
-        self.steps("shot=stage-name text=Kweh +1 enter +3 space +5 space +5 space +5 space +5 space +16")
-        self.steps("shot=stage-order space +6 shot=stage-ordered space +45")
-        return True
+        if not self.wait_for_log(b"sceImeDialogInit: successful", 240):
+            return False
+        self.steps("+3 shot=stage-name text=Kweh +1 enter +3 space +5 space +5 space +5 space +5 space +16")
+        self.steps("shot=stage-order space +6 shot=stage-ordered space")
+        there = self.wait_for_log(b"/app0/menu/title/title_epd/", 120)
+        time.sleep(15)
+        return there
 
 
 def main():

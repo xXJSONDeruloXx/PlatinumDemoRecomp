@@ -114,6 +114,9 @@ static Port::Settings::Size FindWindowSize(Port::Settings::Size fallback) {
         static_cast<int>(mode->w * mode->pixel_density),
         static_cast<int>(mode->h * mode->pixel_density),
     });
+    if (Port::IsHeadless()) {
+        return picture;
+    }
     const float scale = std::min({1.0f, static_cast<float>(room.w) / picture.width,
                                   static_cast<float>(room.h - TitleBar) / picture.height});
     return {static_cast<int>(std::lround(picture.width * scale)),
