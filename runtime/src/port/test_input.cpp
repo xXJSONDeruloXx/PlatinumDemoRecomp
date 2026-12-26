@@ -7,6 +7,7 @@
 #include <SDL3/SDL_system.h>
 #include <SDL3/SDL_video.h>
 
+#include "port/chapters.h"
 #include "port/menu.h"
 #include "port/mouse.h"
 #include "port/test_input.h"
@@ -25,6 +26,7 @@ constexpr UINT TestButton = WM_APP + 78; ///< SDL mouse button, and whether it i
 constexpr UINT TestPad = WM_APP + 79;    ///< One of the following and a value.
 constexpr UINT TestText = WM_APP + 80;    ///< A character that was typed.
 constexpr UINT TestPointer = WM_APP + 81; ///< Where the pointer is in the window.
+constexpr UINT TestChapter = WM_APP + 82; ///< The number of a chapter to go to.
 constexpr WPARAM PadButton = 0x100;      ///< Plus the SDL button.
 constexpr WPARAM PadAxis = 0x200;        ///< Plus the SDL axis.
 constexpr WPARAM PadConnect = 0x300;     ///< The value has the vendor and the product, 0 unplugs.
@@ -110,6 +112,9 @@ bool SDLCALL OnMessage(void*, MSG* message) {
         SDL_PushEvent(&event);
         return false;
     }
+    case TestChapter:
+        Chapters::GoTo(static_cast<Chapters::Chapter>(message->wParam));
+        return false;
     case TestPad:
         OnPad(message->wParam, message->lParam);
         return false;

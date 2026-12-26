@@ -90,6 +90,10 @@ void NoteInput(const SDL_Event& event) {
     const auto use = [](Device device) {
         last_device = device;
         was_used = true;
+        if (GetSettings().last_device != static_cast<int>(device)) {
+            GetSettings().last_device = static_cast<int>(device);
+            SaveSettings();
+        }
     };
     switch (event.type) {
     case SDL_EVENT_KEY_DOWN:
@@ -111,7 +115,8 @@ void NoteInput(const SDL_Event& event) {
         }
         break;
     case SDL_EVENT_GAMEPAD_ADDED:
-        if (!was_used) {
+        // Many leave a controller plugged in and play with the keyboard.
+        if (!was_used && GetSettings().last_device != static_cast<int>(Device::Keyboard)) {
             last_device = DeviceOf(event.gdevice.which);
         }
         break;

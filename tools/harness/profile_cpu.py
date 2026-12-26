@@ -132,7 +132,8 @@ def main():
     parser.add_argument("--top", type=int, default=25)
     parser.add_argument("--block", type=lambda v: int(v, 0), default=0x40, help="size of a spot in the game's code")
     parser.add_argument("--map")
-    parser.add_argument("--thread", help="only the threads whose name has this in it")
+    parser.add_argument("--callers", action="store_true", help="say what the libraries work for (with --map)")
+    parser.add_argument("--thread",help="only the threads whose name has this in it")
     args = parser.parse_args()
 
     pid = process_id()
@@ -142,7 +143,13 @@ def main():
     before = {tid: busy_time(handle) for tid, handle in handles.items()}
     before_split = {tid: thread_times(handle) for tid, handle in handles.items()}
     context = Context()
-    context.flags = 0x100001  # Only the instruction pointer.
+    context.flags = 0x100001  # Only the instruction and the stack pointer.
+    program = next((low, high) for low, high, name in loaded if name == "PlatinumDemoRecomp.exe")
+    listed = functions(args.map) if args.map else []
+    starts = [at for at, _ in listed]
+    code_end = program[0] + starts[-1] if starts else program[1]
+    stack, got = (c.c_ulonglong * 256)(), c.c_size_t()
+    k.ReadProcessMemory.argtypes = [w.HANDLE, c.c_void_p, c.c_void_p, c.c_size_t, c.c_void_p]
     spots, places, exact = (defaultdict(Counter) for _ in range(3))
     start, rounds = time.perf_counter(), 0
     last = dict(before)
@@ -156,15 +163,20 @@ def main():
             if k.SuspendThread(handles[tid]) == 0xFFFFFFFF:
                 continue
             good = k.GetThreadContext(handles[tid], c.byref(context))
+            rip, caller = context.rip, None
+            if good and args.callers and not program[0] <= rip < code_end:
+                # The nearest thing on the stack that points into the code of the runtime. It can be left over
+                # from an earlier call, which is rare enough.
+                k.ReadProcessMemory(process, context.registers[4], stack, c.sizeof(stack), c.byref(got))
+                caller = next((v for v in stack[:got.value // 8] if program[0] <= v < code_end), None)
             k.ResumeThread(handles[tid])
             if good:
-                rip = context.rip
                 place = next((name for low, high, name in loaded if low <= rip < high), None)
                 if place is None:
                     place = "game" if rip < 0x1000000000 else "made at run time"
                 places[tid][place] += 1
                 spots[tid][place, rip // args.block * args.block] += 1
-                exact[tid][place, rip] += 1
+                exact[tid][place, rip, caller] += 1
         time.sleep(0.002)
     elapsed = time.perf_counter() - start
     split = {tid: [(b - a) / elapsed for a, b in zip(before_split[tid], thread_times(handle))]
@@ -179,15 +191,17 @@ def main():
     if args.thread:
         share = {tid: value for tid, value in share.items() if args.thread in thread_name(handles[tid])}
     if args.map:
-        listed = functions(args.map)
-        starts = [at for at, _ in listed]
-        program = next((low, high) for low, high, name in loaded if name == "PlatinumDemoRecomp.exe")
+        def function(address):
+            return readable(listed[bisect.bisect_right(starts, address - program[0]) - 1][1])
+
         named = Counter()
         for tid in share:
             seen = sum(exact[tid].values()) or 1
-            for (place, rip), count in exact[tid].items():
+            for (place, rip, caller), count in exact[tid].items():
                 if place == "PlatinumDemoRecomp.exe":
-                    place = readable(listed[bisect.bisect_right(starts, rip - program[0]) - 1][1])
+                    place = function(rip)
+                elif caller:
+                    place += " for " + function(caller)
                 named[place] += share[tid] * count / seen
         print("functions, in processors:")
         for name, amount in named.most_common(args.top):

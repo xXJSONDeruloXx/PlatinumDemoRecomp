@@ -111,9 +111,16 @@ static vk::Rect2D FitImage(s32 frame_width, s32 frame_height, s32 swapchain_widt
     u32 dst_height = swapchain_height;
 
     if (frame_aspect > swapchain_aspect) {
-        dst_height = static_cast<s32>(swapchain_width / frame_aspect);
+        dst_height = static_cast<u32>(std::lround(swapchain_width / frame_aspect));
     } else {
-        dst_width = static_cast<s32>(swapchain_height * frame_aspect);
+        dst_width = static_cast<u32>(std::lround(swapchain_height * frame_aspect));
+    }
+    // A window can't have every shape. Nobody sees a stretch by a pixel, but a black line shows.
+    if (swapchain_width - dst_width <= 2) {
+        dst_width = swapchain_width;
+    }
+    if (swapchain_height - dst_height <= 2) {
+        dst_height = swapchain_height;
     }
 
     const s32 offset_x = (swapchain_width - dst_width) / 2;

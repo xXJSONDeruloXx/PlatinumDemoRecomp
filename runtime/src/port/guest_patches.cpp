@@ -12,6 +12,7 @@
 #include "common/alignment.h"
 #include "common/logging/log.h"
 #include "port/camera_patch.h"
+#include "port/chapters.h"
 #include "port/game_folder.h"
 #include "port/guest_patcher.h"
 #include "port/guest_patches.h"
@@ -68,6 +69,7 @@ u64 PS4_SYSV_ABI NewSceneSize(u32 width, u32 height) {
     using Clock = std::chrono::steady_clock;
     static Settings::Size wanted{};
     static Clock::time_point wanted_since{};
+    Chapters::OnFrame();
     const auto size = SceneSize();
     const auto now = Clock::now();
     if (size.width != wanted.width || size.height != wanted.height) {
@@ -212,6 +214,7 @@ bool IsKnownVersion(const Patcher& patcher) {
         !patcher.HoldsValue(FindMode, FindModeOriginal) || !IsKnownInterface(patcher) ||
         !IsKnownHud(patcher) ||
         !IsKnownCamera(patcher) || !IsKnownPedals(patcher) || !IsKnownMenuFlow(patcher) ||
+        !Chapters::IsKnown(patcher) ||
         !IsKnownSignals(patcher) || !IsKnownMotionSound(patcher) ||
         !patcher.HoldsValue(LoadPoolSize + 1, OriginalPoolSize) ||
         !std::ranges::all_of(PoolBlockMasks, is_original) ||
@@ -291,6 +294,7 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
     AttachMouseToCamera(patcher);
     AttachKeysToPedals(patcher);
     KeepMenusGoing(patcher);
+    Chapters::Patch(patcher);
     KeepSignalNumbers(patcher);
     KeepMotionSounds(patcher);
     patcher.LoadEcx(LoadSmallestHeight, static_cast<u32>(scene.height));

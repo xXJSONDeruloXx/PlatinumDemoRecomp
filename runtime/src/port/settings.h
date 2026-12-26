@@ -64,6 +64,7 @@ struct Settings {
         IconsPlayStation,
     };
     int button_icons = IconsAuto;
+    int last_device = 0; ///< A Controls::Device: what was used last, also in the last game.
 
     bool show_fps = false;
 
