@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <mutex>
+#include <SDL3/SDL_messagebox.h>
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -11,6 +13,7 @@
 #include "imgui/renderer/imgui_core.h"
 #include "sdl_window.h"
 #include "video_core/renderdoc.h"
+#include "port/settings.h"
 #include "port/upscaler.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -213,6 +216,23 @@ std::string Instance::GetDriverVersionName() {
 }
 
 void Instance::ReportFault() const {
+    LogFault();
+    // The threads that find out later wait here, as the game ends as soon as one goes on.
+    static std::once_flag told;
+    std::call_once(told, [] {
+        const char* text = "The graphics card has stopped responding, and the game has to close.";
+        if (auto& settings = Port::GetSettings(); settings.ray_tracing) {
+            settings.ray_tracing = false;
+            Port::SaveSettings();
+            text = "The graphics card has stopped responding, and the game has to close.\n\n"
+                   "Ray tracing may have been too much for it, so it is off at the next start. "
+                   "F9 or the settings turn it on again. A lower quality or render scale may help.";
+        }
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Platinum Demo", text, nullptr);
+    });
+}
+
+void Instance::LogFault() const {
     if (!device_fault) {
         return;
     }
@@ -253,7 +273,6 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR,
         vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
         vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR,
-        vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR,
         vk::PhysicalDeviceTransformFeedbackFeaturesEXT, vk::PhysicalDeviceFaultFeaturesEXT>();
     features = feature_chain.get().features;
 
@@ -360,15 +379,12 @@ bool Instance::CreateDevice() {
         feature_chain.get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>()
             .accelerationStructure &&
         feature_chain.get<vk::PhysicalDeviceRayQueryFeaturesKHR>().rayQuery &&
-        feature_chain.get<vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR>()
-            .rayTracingPositionFetch &&
         feature_chain.get<vk::PhysicalDeviceTransformFeedbackFeaturesEXT>().transformFeedback &&
         feature_chain.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress;
     if (ray_tracing) {
         for (const char* const extension : {VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
                                             VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
                                             VK_KHR_RAY_QUERY_EXTENSION_NAME,
-                                            VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME,
                                             VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME}) {
             ray_tracing &= add_extension(extension);
         }
@@ -616,9 +632,6 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceRayQueryFeaturesKHR{
             .rayQuery = true,
         },
-        vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR{
-            .rayTracingPositionFetch = true,
-        },
         vk::PhysicalDeviceTransformFeedbackFeaturesEXT{
             .transformFeedback = true,
         },
@@ -685,7 +698,6 @@ bool Instance::CreateDevice() {
     if (!ray_tracing) {
         device_chain.unlink<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
         device_chain.unlink<vk::PhysicalDeviceRayQueryFeaturesKHR>();
-        device_chain.unlink<vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR>();
         device_chain.unlink<vk::PhysicalDeviceTransformFeedbackFeaturesEXT>();
     }
 

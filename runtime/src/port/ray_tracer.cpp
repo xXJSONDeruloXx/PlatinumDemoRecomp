@@ -35,6 +35,8 @@ using Vulkan::Check;
 using BufferUsage = vk::BufferUsageFlagBits;
 
 constexpr u32 VertexSize = 16;
+constexpr u32 GeometryWords = 5; ///< In the list of meshes, for every geometry.
+constexpr u32 ObjectWords = 3;
 constexpr u32 FirstCapacity = 3 * 256 * 1024;
 constexpr u32 LastCapacity = 3 * 8 * 1024 * 1024;
 constexpr u32 MaxColors = 8 * 1024 * 1024;
@@ -628,14 +630,9 @@ void RayTracer::CaptureIndirect(const Vulkan::GraphicsPipeline& pipeline,
 }
 
 void RayTracer::Remove(Object&& object) {
-    if (object.structure.handle) {
-        forgotten.push_back(std::move(object.structure));
-    }
+    num_object_vertices -= object.num_vertices;
     if (object.positions) {
-        Release(std::move(*object.positions));
-    }
-    if (object.num_vertices) {
-        num_object_vertices -= object.num_vertices;
+        forgotten.push_back(std::move(object));
     }
 }
 
@@ -768,7 +765,7 @@ void RayTracer::BuildObjects() {
     const auto cmdbuf = scheduler.CommandBuffer();
     bool has_new = false;
     for (auto& [key, object] : objects) {
-        if (!object.positions) {
+        if (!object.positions || object.structure.handle) {
             continue;
         }
         const vk::DescriptorBufferInfo buffer{
@@ -793,7 +790,7 @@ void RayTracer::BuildObjects() {
     }
     Barrier();
     for (auto& [key, object] : objects) {
-        if (!object.positions) {
+        if (!object.positions || object.structure.handle) {
             continue;
         }
         const vk::AccelerationStructureGeometryKHR geometry{
@@ -814,8 +811,6 @@ void RayTracer::BuildObjects() {
               std::span{&geometry, 1}, std::span{&range, 1});
         Release(std::move(*object.structure.scratch));
         object.structure.scratch.reset();
-        Release(std::move(*object.positions));
-        object.positions.reset();
     }
 }
 
@@ -825,10 +820,7 @@ void RayTracer::Build(Structure& structure, vk::AccelerationStructureTypeKHR typ
     const auto device = instance.GetDevice();
     vk::AccelerationStructureBuildGeometryInfoKHR info{
         .type = type,
-        .flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild |
-                 (type == vk::AccelerationStructureTypeKHR::eBottomLevel
-                      ? vk::BuildAccelerationStructureFlagBitsKHR::eAllowDataAccess
-                      : vk::BuildAccelerationStructureFlagsKHR{}),
+        .flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild,
         .mode = vk::BuildAccelerationStructureModeKHR::eBuild,
         .geometryCount = static_cast<u32>(geometries.size()),
         .pGeometries = geometries.data(),
@@ -884,7 +876,14 @@ bool RayTracer::BuildStructures(const GameConstants& constants) {
 
     std::vector<vk::AccelerationStructureInstanceKHR> placed;
     placed.reserve(MaxCascades + MaxObjects);
-    mesh_list.assign(3 * NumKinds * MaxCascades + MaxObjects, 0);
+    constexpr u32 FirstObject = GeometryWords * NumKinds * MaxCascades;
+    mesh_list.assign(FirstObject + ObjectWords * MaxObjects, 0);
+    // The rays read the corners of what they hit there. Vulkan has a query for that, but the one of
+    // AMD's driver reads outside of its memory, and then the GPU is lost.
+    const auto set_address = [this](u32 index, vk::DeviceAddress address) {
+        mesh_list[index] = static_cast<u32>(address);
+        mesh_list[index + 1] = static_cast<u32>(address >> 32);
+    };
     for (u32 i = 0; i < MaxCascades; ++i) {
         auto& cascade = cascades[i];
         if (!cascade.is_drawn) {
@@ -914,8 +913,9 @@ bool RayTracer::BuildStructures(const GameConstants& constants) {
             };
             geometry.ranges[geometry.count] = {.primitiveCount = count};
             const auto& meshes = cascade.meshes[kind];
-            const u32 list = 3 * (NumKinds * i + geometry.count);
+            const u32 list = GeometryWords * (NumKinds * i + geometry.count);
             mesh_list[list + 2] = kind;
+            set_address(list + 3, vertices.buffer->bda_addr);
             if (mesh_list.size() + 2 * meshes.size() <= MaxMeshList) {
                 mesh_list[list] = static_cast<u32>(mesh_list.size());
                 mesh_list[list + 1] = static_cast<u32>(meshes.size());
@@ -992,8 +992,9 @@ bool RayTracer::BuildStructures(const GameConstants& constants) {
         instance_.accelerationStructureReference =
             instance.GetDevice().getAccelerationStructureAddressKHR(
                 {.accelerationStructure = *object.structure.handle});
-        mesh_list[3 * NumKinds * MaxCascades + num_objects] =
-            FindColors(object.colors_key, object.num_vertices / 3);
+        const u32 list = FirstObject + ObjectWords * num_objects;
+        mesh_list[list] = FindColors(object.colors_key, object.num_vertices / 3);
+        set_address(list + 1, object.positions->bda_addr);
         ++num_objects;
     }
 
@@ -1030,8 +1031,10 @@ void RayTracer::PrepareNextFrame() {
     for (u32 i = 0; i < MaxCascades; ++i) {
         for (u32 kind = 0; kind < NumKinds; ++kind) {
             auto& vertices = cascades[i].vertices[kind];
+            std::swap(vertices, cascades[i].built[kind]);
             const bool is_indirect = kind == Indirect;
-            const u32 used = is_indirect ? counted[i] / VertexSize : vertices.used;
+            const u32 used =
+                is_indirect ? counted[i] / VertexSize : cascades[i].built[kind].used;
             u32 needed = std::min(used, LastCapacity) / 4 * 5;
             if (!vertices.buffer || (needed > vertices.capacity && vertices.capacity < LastCapacity)) {
                 needed = std::clamp(needed / 4 * 5, FirstCapacity, LastCapacity);
@@ -1084,8 +1087,8 @@ bool RayTracer::Trace(const Images& images, const GameConstants& game) {
     sun_map = images.shadow_map_address;
     // No more rays go through the scene of the last frame, even when there is no new one.
     has_scene = false;
-    for (auto& structure : forgotten) {
-        Release(std::move(structure));
+    for (auto& object : forgotten) {
+        Release(std::move(object));
     }
     forgotten.clear();
     ForgetObjects();

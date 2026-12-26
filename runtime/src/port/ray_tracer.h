@@ -281,6 +281,7 @@ private:
 
     struct Cascade {
         std::array<Vertices, NumKinds> vertices;
+        std::array<Vertices, NumKinds> built; ///< The rays look up what they hit here.
         std::array<std::vector<DrawnMesh>, NumKinds> meshes;
         Structure structure;
         Viewport viewport{};
@@ -303,7 +304,7 @@ private:
         u32 times_seen{};
         u32 num_vertices{};
         std::array<float, 12> to_world{};
-        std::optional<VideoCore::UniqueBuffer> positions; ///< Until the structure is built.
+        std::optional<VideoCore::UniqueBuffer> positions;
         Structure structure;
     };
 
@@ -352,7 +353,7 @@ private:
     std::optional<VideoCore::UniqueBuffer> instances;
     std::optional<VideoCore::UniqueBuffer> constants_buffer;
     std::unordered_map<u64, Object> objects;
-    std::vector<Structure> forgotten; ///< The rays of this frame may still go through them.
+    std::vector<Object> forgotten; ///< The rays of this frame may still go through them.
     std::unordered_set<u64> casters; ///< The meshes that this frame has in the shadow map.
     std::unordered_set<u64> previous_casters;
     u32 num_object_vertices{};

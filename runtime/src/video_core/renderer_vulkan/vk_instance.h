@@ -43,8 +43,11 @@ public:
         return physical_device;
     }
 
-    /// Logs what the driver knows about why the device was lost.
+    /// For when the device was lost. Tells the player, and turns ray tracing off for the next start.
     void ReportFault() const;
+
+    /// Logs what the driver knows about why the device was lost.
+    void LogFault() const;
 
     /// Returns the Vulkan device
     vk::Device GetDevice() const {

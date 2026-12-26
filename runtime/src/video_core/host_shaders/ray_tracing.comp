@@ -34,7 +34,8 @@
 #if defined(TRACE) || defined(LEARN) || defined(REFLECT)
 #define HAS_RAYS
 #extension GL_EXT_ray_query : require
-#extension GL_EXT_ray_tracing_position_fetch : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
 #endif
 #if defined(HAS_RAYS) || defined(ADD)
 #define HAS_COLORS
@@ -76,11 +77,14 @@ layout(set = 0, binding = 9, r8) uniform writeonly image2D sun_result;
 layout(set = 0, binding = 10, r8) uniform writeonly image2D occlusion_result;
 
 #if defined(HAS_RAYS)
-// Where the list of each geometry starts, how long it is, and what kind it is. Such a list has the
-// first triangle of every draw, and where its colors are. For the objects that aren't in the shadow
-// map, where their colors are comes right after that.
+// Where the list of each geometry starts, how long it is, what kind it is, and the address of its
+// corners. Such a list has the first triangle of every draw, and where its colors are. For the
+// objects that aren't in the shadow map, where their colors and corners are comes right after that.
 layout(set = 0, binding = 11, std430) readonly buffer Meshes {
     uint meshes[];
+};
+layout(buffer_reference, buffer_reference_align = 16, std430) readonly buffer Corners {
+    vec4 corners[];
 };
 
 struct Lamp {
@@ -310,6 +314,9 @@ bool IsHole(vec3 world, int cascade) {
 
 const int MaxCascades = 4;
 const int MaxGeometries = 3;
+const int GeometryWords = 5;
+const int ObjectWords = 3;
+const int FirstObject = GeometryWords * MaxGeometries * MaxCascades;
 const uint Others = 1u << MaxCascades; // The objects that aren't in the shadow map.
 const float Furthest = 2000.0;
 
@@ -319,6 +326,13 @@ int hit_object;  // The cascade, or one of the others after these.
 int hit_geometry;
 int hit_triangle;
 vec3 hit_normal; // Of the side that the ray came from.
+
+// Where the list of the geometry that was hit last is, or of the object.
+int HitList() {
+    return hit_object < MaxCascades
+               ? GeometryWords * (MaxGeometries * hit_object + hit_geometry)
+               : FirstObject + ObjectWords * (hit_object - MaxCascades);
+}
 
 // Returns how far the ray gets, or a negative number when nothing is in its way.
 float Trace(vec3 origin, vec3 direction, float start, float end, int cascade, uint others,
@@ -341,15 +355,16 @@ float Trace(vec3 origin, vec3 direction, float start, float end, int cascade, ui
     hit_object = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true);
     hit_geometry = rayQueryGetIntersectionGeometryIndexEXT(query, true);
     hit_triangle = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
-    hit_leaf = hit_object < MaxCascades &&
-               meshes[3 * (MaxGeometries * hit_object + hit_geometry) + 2] != 0u;
+    const int list = HitList();
+    hit_leaf = hit_object < MaxCascades && meshes[list + 2] != 0u;
     hit_inside = !hit_leaf && !rayQueryGetIntersectionFrontFaceEXT(query, true);
     if ((flags & gl_RayFlagsTerminateOnFirstHitEXT) == 0u) {
-        vec3 corners[3];
-        rayQueryGetIntersectionTriangleVertexPositionsEXT(query, true, corners);
-        const mat4x3 placed = rayQueryGetIntersectionObjectToWorldEXT(query, true);
-        const vec3 across = cross(mat3(placed) * (corners[1] - corners[0]),
-                                  mat3(placed) * (corners[2] - corners[0]));
+        const int address = list + (hit_object < MaxCascades ? 3 : 1);
+        Corners all = Corners(uvec2(meshes[address], meshes[address + 1]));
+        const vec3 corner = all.corners[3 * hit_triangle].xyz;
+        const mat3 placed = mat3(rayQueryGetIntersectionObjectToWorldEXT(query, true));
+        const vec3 across = cross(placed * (all.corners[3 * hit_triangle + 1].xyz - corner),
+                                  placed * (all.corners[3 * hit_triangle + 2].xyz - corner));
         const float area = length(across);
         hit_normal = area > 0.0 ? across / area : -direction;
         hit_normal = dot(hit_normal, direction) > 0.0 ? -hit_normal : hit_normal;
@@ -379,11 +394,11 @@ vec3 RayOrigin(vec3 position, vec3 normal, float distance, int cascade) {
 
 // Where the colors of the triangle that was hit last and of its mesh are. Zero when nowhere.
 uvec2 FindColors() {
+    const uint list = uint(HitList());
     if (hit_object >= MaxCascades) {
-        const uint mesh = meshes[3 * MaxGeometries * MaxCascades + hit_object - MaxCascades];
+        const uint mesh = meshes[list];
         return mesh == 0u ? uvec2(0u) : uvec2(mesh + 1u + uint(hit_triangle), mesh);
     }
-    const uint list = 3u * uint(MaxGeometries * hit_object + hit_geometry);
     const uint first = meshes[list];
     uint low = 0u;
     uint high = meshes[list + 1u];
