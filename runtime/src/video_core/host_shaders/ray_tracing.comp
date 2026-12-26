@@ -268,7 +268,7 @@ vec3 Normal(ivec2 pixel) {
 #if defined(LEARN) || defined(REFLECT) || defined(GUIDES)
 
 // What a surface throws back to all sides, and what it mirrors when seen from the front. The rules
-// of the game: a metal has no color of its own but in what it mirrors, and cloth isn't one.
+// of the game: a metal has no color of its own but in what it mirrors, and skin isn't one.
 void ReadSurface(ivec2 pixel, out vec3 diffuse, out vec3 mirrored) {
     const vec3 color = texelFetch(albedo_image, pixel, 0).rgb;
     const vec4 material = texelFetch(material_image, pixel, 0);
@@ -782,7 +782,9 @@ void main() {
     const float distance = length(position - eye.xyz);
     const float t = Trace(eye.xyz, (position - eye.xyz) / distance, 0.0, distance * 1.1, cascade,
                           Others, gl_RayFlagsNoneEXT);
-    if (t < 0.0 || abs(t - distance) > 0.03 + 0.01 * distance) {
+    // Hair is close to the skin that shows through its holes, and must not take on its color.
+    const float tolerance = (0.03 + 0.01 * distance) * (hit_leaf ? 0.3 : 1.0);
+    if (t < 0.0 || abs(t - distance) > tolerance) {
         return;
     }
     const uvec2 found = FindColors();
@@ -1186,34 +1188,24 @@ void main() {
     const vec4 game = texelFetch(game_image, pixel, 0);
     const vec4 albedo = texelFetch(albedo_image, pixel, 0);
     const vec3 material = texelFetch(material_image, pixel, 0).xyz;
-    // The rules of the game: a metal has no color of its own but in what it mirrors.
-    float share = albedo.w;
-    if (material.y <= 1.0 / 255.0) {
-        share *= material.z != 0.0 ? 0.0 : 1.0 - material.x;
-    }
+    // The rules of the game: a metal has no color of its own but in what it mirrors. The light on
+    // skin gets its color later, after it was blurred.
+    const bool is_skin = material.y <= 1.0 / 255.0 && material.z != 0.0;
+    const float metal = material.y <= 1.0 / 255.0 && !is_skin ? material.x : 0.0;
+    const vec3 color = (is_skin ? vec3(1.0) : albedo.rgb * (1.0 - metal)) * albedo.w;
     const vec3 before = texelFetch(before_image, pixel, 0).rgb;
     const vec3 bounced = imageLoad(bounce_source, pixel).rgb;
     const vec3 shown = imageLoad(bounce_history, pixel).rgb; // It may still have its noise.
     const float depth = texelFetch(depth_image, pixel, 0).x;
     if (path.x != 0 && depth != 1.0) {
         const vec3 usual_lit = max(game.rgb - before, 0.0);
-        vec3 lit = albedo.rgb * bounced * share;
-        vec3 shown_lit = albedo.rgb * shown * share;
-        if (material.y <= 1.0 / 255.0 && material.z != 0.0) {
-            // Cloth has rules of its own. Its light changes by as much as that around it has.
-            const uint around = ReadCell(FindAmbient(WorldPosition(pixel, depth), Normal(pixel)));
-            const vec3 usual = (around != 0u ? Unpack(around) : mean_ambient.rgb) * Light();
-            lit = usual_lit / max(imageLoad(source, pixel).y, 0.1) *
-                  min(bounced / max(usual, 1e-4), 4.0);
-            shown_lit = lit;
-        }
         // Rooms are brighter than the light through their windows makes them. That is a part of how
         // they were meant to look, so what the paths don't explain is added. Noise would be too.
         const float missing =
-            max(1.0 - dot(lit, vec3(1.0)) / max(dot(usual_lit, vec3(1.0)), 1e-6), 0.0);
-        imageStore(result, pixel, vec4(before + shown_lit + usual_lit * missing, game.a));
+            max(1.0 - dot(color * bounced, vec3(1.0)) / max(dot(usual_lit, vec3(1.0)), 1e-6), 0.0);
+        imageStore(result, pixel, vec4(before + color * shown + usual_lit * missing, game.a));
     } else if (path.w != 0) {
-        imageStore(result, pixel, vec4(game.rgb + albedo.rgb * shown * share, game.a));
+        imageStore(result, pixel, vec4(game.rgb + color * shown, game.a));
     } else {
         imageStore(result, pixel, game);
     }
@@ -1224,12 +1216,11 @@ void main() {
     if (gl_LocalInvocationIndex != chosen) {
         return;
     }
-    const float open = imageLoad(source, pixel).y;
-    const vec3 color = albedo.rgb * share * open;
-    if (depth == 1.0 || open < 0.2 || min(color.r, min(color.g, color.b)) < 0.01) {
+    const float open = is_skin ? 1.0 : imageLoad(source, pixel).y; // The game does it that way.
+    if (depth == 1.0 || open < 0.2 || min(color.r, min(color.g, color.b)) * open < 0.01) {
         return;
     }
-    const vec3 ambient = max(game.rgb - before, 0.0) / color / Light();
+    const vec3 ambient = max(game.rgb - before, 0.0) / (color * open) / Light();
     const vec3 position = WorldPosition(pixel, depth);
     LearnCell(FindAmbient(position, Normal(pixel)), ambient, 0.1);
     LearnCell(FindWideAmbient(position), ambient, 0.02);

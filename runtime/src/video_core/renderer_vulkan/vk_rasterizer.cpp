@@ -976,8 +976,8 @@ void Rasterizer::ApplyBouncedLight(const GraphicsPipeline* pipeline, const Rende
     const vk::Extent2D size{target.info.size.width, target.info.size.height};
     const auto lit = fragment->pgm_hash == RayTracer::AmbientPass
                          ? ray_tracer.AddBounces({
-                               .depth = info(0),
-                               .normal = info(1),
+                               .depth = info(1),
+                               .normal = info(0),
                                .albedo = info(2),
                                .material = info(3),
                                .game = game,

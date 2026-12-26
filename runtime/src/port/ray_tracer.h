@@ -193,7 +193,7 @@ public:
     /// In a noisy picture the reflections are as large as the scene at once, and take the place of
     /// what the game makes of the small ones.
     vk::Image LargeReflections() const {
-        return has_large_reflections ? reflections[0].image.image : vk::Image{};
+        return has_large_reflections && IsEnabled() ? reflections[0].image.image : vk::Image{};
     }
 
     /// Has to come before a pass that adds light to the picture.
