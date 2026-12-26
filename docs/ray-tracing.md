@@ -1,82 +1,103 @@
 # Ray tracing in this port
 
-How rays could light the demo, what the game already offers for it, and in which order it would be built.
+How rays light the demo, how that works without the game knowing about it, and what could come next.
 
-**Status: a design.** No released version traces rays yet. What is said about the game below was read from its shaders
-with [`tools/re/shaders.py`](../tools/re/shaders.py) and from recordings of what it draws.
+**Status:** the shadow of the sun and ambient occlusion are traced when *Ray tracing* is on in the Picture tab of the
+settings. It is off by default. Reflections, bounced light and path tracing are designs.
+
+| The game's own | Traced |
+|---|---|
+| ![Shadow map](images/rays-off.jpg) | ![Rays](images/rays-on.jpg) |
+
+What changes:
+
+- **Shadows get softer with distance**, as real ones do. The sun is a disc and not a point, so a branch high above leaves
+  a wide, soft edge, and a foot on the ground a sharp one. The game blurs all of them by about the same amount.
+- **Corners darken because of what is really there.** The game judges from the depth of the picture alone, and can't know
+  what is behind a thing or beside the screen.
 
 ## How the game is lit
 
 The demo draws its opaque surfaces into a G-buffer first and lights them afterwards. The passes that matter, with the
 names the engine itself gives them:
 
-| Pass | What it does | What rays could do instead |
-|---|---|---|
-| `SAOComputeAO_Temporal` | Darkens corners, judged from the depth of the picture | Trace short rays into the scene |
-| `LightDirectionLight main_shadow_only` | Shadow of the sun from four shadow maps | One ray to the sun per pixel |
-| `SSR_raytraceCS`, `SSR_temporal` | Reflections of what is on the screen | Reflections of the whole scene |
-| `LightAmbientDiffuse`, `LightAmbientSpecular` | Light from the surroundings, stored in probes | Light that bounces |
-| `LightClusterCS`, `LightPointLight`, `LightSpotLight` | Lamps, sorted into a grid. Few of them cast shadows | A shadow for each lamp |
+| Pass | What it does | With rays | |
+|---|---|---|---|
+| `SAOComputeAO_Temporal` | Darkens corners, judged from the depth of the picture | Short rays into the scene | done |
+| `LightDirectionLight main_shadow_only` | Shadow of the sun from three shadow maps | Rays to the sun | done |
+| `SSR_raytraceCS`, `SSR_temporal` | Reflections of what is on the screen | Reflections of the whole scene | |
+| `LightAmbientDiffuse`, `LightAmbientSpecular` | Light from the surroundings, stored in probes | Light that bounces | |
+| `LightClusterCS`, `LightPointLight`, `LightSpotLight` | Lamps, sorted into a grid. Few of them cast shadows | A shadow for each lamp | |
 
 The executable also holds shaders for lighting based on points, `PBGIShaders`, and one of them is called
 `renderRaytrace`. They were never used in the recorded playthroughs.
 
-## The scene
+## Where the triangles come from
 
-Rays need the triangles of the scene in one common space, and a console game never collects them. The port has to.
+Rays need the triangles of the scene in one common space, and a console game never collects them.
 
 Decoding each material by hand is no way: the recorded playthrough used 227 vertex shaders of materials. They move
 characters by their bones, bend grass in the wind, and place copies of the same object. But the game's own shaders know
-how to do all of that, so the port can let them:
+how to do all of that, so the port lets them. [`ray_tracer.cpp`](../runtime/src/port/ray_tracer.cpp) does this in every
+frame:
 
-1. Take the draws for the four shadow maps of the sun. They cover what is beside and behind the camera too.
-2. Run each once more with its own vertex shader, and capture the positions it puts out (`VK_EXT_transform_feedback`).
-   They are as the sun sees them, whatever the shader did to get there.
-3. Build an acceleration structure for each map from them (`VK_KHR_acceleration_structure`).
-4. The sun has no perspective, so a plain matrix leads back from its view to that of the camera. Each structure is placed
-   with the inverse of the matrix that the game's shadow pass has in its constants (`shadowProjMatrix0` to `3`).
+1. **Capture.** The game draws the scene into three shadow maps, for areas of growing size around the camera. They cover
+   what is beside and behind it too. Each of these draws is repeated with its own vertex shader and without a picture, and
+   the positions that come out are kept (`VK_EXT_transform_feedback`). In the forest that is more than four million
+   vertices.
+2. **Build.** The triangles of each map become an acceleration structure (`VK_KHR_acceleration_structure`).
+3. **Place.** The sun has no perspective, so a plain matrix leads from its view back to the world. The game has it in the
+   constants of its shadow pass, and each structure is placed with it.
+4. **Trace.** [`ray_tracing.comp`](../runtime/src/video_core/host_shaders/ray_tracing.comp) sends four rays to the sun and
+   four around the surface for each pixel (`VK_KHR_ray_query`).
+5. **Hand over.** The filtered result goes into the images that the game's passes would have written. The rest of the
+   frame uses them as usual.
 
 No material has to be understood for this, and no object has to be found again in the next frame.
 
-Surfaces with holes, like leaves, need care: their pixel shaders decide where the holes are. A first version leaves them
-to the game's own shadows. Later, their texture can be looked up when a ray hits one.
+### Leaves and hair
 
-What never moves only has to be built once. Its vertex shader uses no bones and no wind, which the port can tell from the
-data that the shader reads.
+Their triangles are bigger than what is seen of them, and only their pixel shader knows where the holes are. But it has
+just drawn the shadow map. When a ray hits such a triangle, the port looks up that spot in the map: if the map is further
+away than the triangle, there was a hole, and the ray goes on.
 
-## Steps
+### Simpler models
 
-Each step works on its own and is an option in the settings.
+The shadow maps are drawn with simpler models than the picture, so a point on a rock can be inside of the rock that rays
+see. A ray along the normal finds that out: when it hits the inner side of a model close by, the others start from there.
 
-1. **Ambient occlusion.** The smallest step: only distances matter, no materials. It replaces the result of
-   `SAOComputeAO_Temporal`, and the rest of the frame stays as it is.
-2. **Shadows of the sun.** Soft with distance, without the stairs and gaps of shadow maps.
-3. **Reflections.** Where a ray hits something on the screen, its color can be taken from there. Elsewhere the material
-   is needed: textures and constants of each draw have to be kept with its triangles.
-4. **Bounced light.** With materials known, diffuse rays replace the light probes.
-5. **Path tracing.** All light comes from rays, and the game's lighting passes are skipped. It needs every lamp, which
-   the game keeps in lists (`PointLightParameter`, `SpotLightParameter`) with position, color, range and cone.
+### Checked against the game
+
+With a single ray to the middle of the sun, the shadow has to be the same as in the shadow map. In a frame of the forest
+both agreed on 98.9 % of the pixels. The rest were mostly edges and places where the simpler models differ.
 
 ## Removing the noise
 
-A few rays per pixel give a noisy picture.
+A few rays per pixel give a noisy picture. The port adds up the results of up to 24 frames, following the motion of each
+pixel, and then smooths what is left without crossing edges. The result was compared with a picture of 64 rays per pixel
+and no filter: shadows have the same shape and softness, and only the finest detail is lost.
 
-**DLSS Ray Reconstruction** cleans and upscales it in one go, in place of DLSS Super Resolution. It asks for more than the
-port feeds DLSS today, but the G-buffer has all of it: the diffuse and specular colors of the surface, normals, roughness,
-depth and motion. Two things need work:
+**DLSS Ray Reconstruction** would clean and upscale in one go, in place of DLSS Super Resolution. It pays off with
+reflections and bounced light, which need more help than shadows. It asks for more than the port feeds DLSS today, but
+the G-buffer has all of it: the diffuse and specular colors of the surface, normals, roughness, depth and motion. Two
+things need work:
 
 - It expects lighting that no other filter has touched, so the game's own temporal filters have to be off for the parts
   that rays replace.
 - It is a file of its own, `nvngx_dlssd.dll`, under the same license as DLSS. It would be downloaded in the same way.
 
-**Other graphics cards** need a filter that is part of the port. Ambient occlusion and shadows can go through a temporal
-and spatial filter, as [AMD's FidelityFX Denoiser](https://gpuopen.com/fidelityfx-denoiser/) does it. The game's motion
-data is reliable: DLSS and FSR already depend on it.
+## Next steps
 
-## What it costs
+1. **Reflections.** Where a ray hits something on the screen, its color can be taken from there. Elsewhere the material is
+   needed: textures and constants of each draw have to be kept with its triangles.
+2. **Shadows of lamps.** Without the sun there are no shadow maps of it to take triangles from. They have to come from the
+   draws of the picture instead.
+3. **Bounced light.** With materials known, diffuse rays replace the light probes.
+4. **Path tracing.** All light comes from rays, and the game's lighting passes are skipped. It needs every lamp, which the
+   game keeps in lists (`PointLightParameter`, `SpotLightParameter`) with position, color, range and cone.
 
-The capture runs the vertex work of the shadow maps once more, and the structure for moving things is built anew in every
-frame. The city is already held back by the processor, so the extra draws hurt most there. They can be cut down by
-keeping what doesn't move.
+## What it needs
 
-A graphics card with `VK_KHR_ray_query` is required: NVIDIA RTX, AMD Radeon RX 6000 or newer, or Intel Arc.
+A graphics card with `VK_KHR_ray_query` and `VK_EXT_transform_feedback`: NVIDIA RTX, AMD Radeon RX 6000 or newer, or Intel
+Arc. The rays are the cheap part. Most of the time goes into capturing the triangles and building the structures anew,
+which could be saved for everything that never moves.

@@ -13,6 +13,8 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
 - **Any resolution and shape**, ultrawide included, with a render scale from 25 % to 200 %
 - **An interface that fits ultrawide**: in the corners of the screen, or centred as on a 16:9 one
 - **DLSS and FSR** in place of the game's own antialiasing, or that one if you prefer it
+- **Ray traced shadows and ambient occlusion**, if you like: shadows of the sun that get softer with distance, and corners
+  that darken by what is really there. [How it works](docs/ray-tracing.md)
 - **Frame rates up to 360 FPS**, with the game at its normal speed
 - **Mouse and keyboard**: the mouse turns the camera directly instead of pretending to be a stick, all keys can be
   changed, and names can be typed
@@ -24,6 +26,10 @@ can no longer be downloaded. It plays from the first dream to the end of the fig
 - Anisotropic filtering, borderless fullscreen, VSync
 
 ![The interface in the corners of an ultrawide picture](docs/images/hud-ultrawide.jpg)
+
+| Shadows of the game | Ray traced |
+|:---:|:---:|
+| ![The game's own shadows](docs/images/rays-off.jpg) | ![Ray traced shadows](docs/images/rays-on.jpg) |
 
 ![The fight with the Iron Giant](docs/images/boss.webp)
 
@@ -89,13 +95,13 @@ one game, and wouldn't exist without the work of its authors. On top of it come:
 - DLSS and FSR, fed with the game's own motion, depth and camera jitter
 - fixes to the runtime for wrong pictures, flicker and crashes that this game showed
 - the settings menu, button prompts, mouse input and key bindings
-
+- ray tracing, against the triangles that the game draws into its shadow maps
 - a translation of the shaders ahead of time. The port brings a list of the graphics states that whole playthroughs went
   through, finds the shaders for them in your copy of the game, and keeps the result. What the list lacks is translated
   when it is first used
 
 The changes are in [`runtime/src/port`](runtime/src/port) and in the history of `runtime`. Replacing more of the engine
-with native code is the next goal, and [ray tracing](docs/ray-tracing.md) is planned.
+with native code is the next goal.
 
 ## Known faults
 
@@ -121,7 +127,7 @@ The third step downloads AMD's FSR library and NVIDIA's DLSS SDK, which has
 [a license of its own](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt). Skip it to build without them.
 
 `tools/harness` is how the port is tested: `playthrough.py` starts the game, plays it from beginning to end by itself and
-takes pictures on the way. `tools/re` has what was used to study the game's code and files.
+takes pictures on the way. `profile_cpu.py` shows where the processor spends its time. `tools/re` has what was used to study the game's code and files.
 
 `runtime/src/port/pipelines.bin` lists the graphics states for the translation ahead of time. To renew it, set
 `PLATINUM_RECORD_PIPELINES` to the path of a new file, play, and run `python tools/pack_pipelines.py FILE`. It adds what
