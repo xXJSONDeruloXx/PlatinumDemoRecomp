@@ -14,6 +14,7 @@
 #include "common/path_util.h"
 #include "core/file_format/psf.h"
 #include "port/game_folder.h"
+#include "port/headless.h"
 #include "port/settings.h"
 
 namespace Port {
@@ -75,6 +76,10 @@ void Remember(const fs::path& folder) {
 
 /// True when the player wants to pick a folder.
 bool AskToPick(const std::string& text) {
+    if (IsHeadless()) {
+        ShowError(text);
+        return false;
+    }
     constexpr std::array buttons{
         SDL_MessageBoxButtonData{SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Quit"},
         SDL_MessageBoxButtonData{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Pick the folder..."},
@@ -115,7 +120,7 @@ std::optional<fs::path> PickFolder() {
 std::optional<fs::path> UseGameFolder(const fs::path& folder) {
     const fs::path game = LookInside(folder);
     if (const auto problem = FindProblem(game); !problem.empty()) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, AppName, problem.c_str(), nullptr);
+        ShowError(problem);
         return std::nullopt;
     }
     Remember(game);

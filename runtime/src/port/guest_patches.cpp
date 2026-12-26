@@ -5,7 +5,6 @@
 #include <bit>
 #include <chrono>
 #include <SDL3/SDL_init.h>
-#include <SDL3/SDL_messagebox.h>
 #include <SDL3/SDL_video.h>
 #include <xbyak/xbyak.h>
 
@@ -16,6 +15,7 @@
 #include "port/game_folder.h"
 #include "port/guest_patcher.h"
 #include "port/guest_patches.h"
+#include "port/headless.h"
 #include "port/hud_patch.h"
 #include "port/interface_patch.h"
 #include "port/intro_patch.h"
@@ -267,13 +267,8 @@ void PatchGuest(VAddr image_base, u64 image_size, const Settings& settings,
                 Settings::Size monitor) {
     const Patcher patcher{image_base, image_size};
     if (!IsKnownVersion(patcher)) {
-        LOG_ERROR(Loader, "This is not version 01.00 of the demo: it runs without the port's "
-                          "picture settings");
-        SDL_ShowSimpleMessageBox(
-            SDL_MESSAGEBOX_WARNING, AppName,
-            "This copy of the demo is changed, or not version 01.00. It runs as on the console: "
-            "without the mouse camera and most of the picture settings.",
-            nullptr);
+        ShowError("This copy of the demo is changed, or not version 01.00. It runs as on the "
+                  "console: without the mouse camera and most of the picture settings.");
         return;
     }
 

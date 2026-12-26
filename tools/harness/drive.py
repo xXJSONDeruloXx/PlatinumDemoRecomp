@@ -5,7 +5,8 @@
 --keys holds comma separated `second:key` or `second:key*hold_seconds` entries.
 With --live the game also obeys lines appended to DIR/commands while it runs (see send.py):
 `KEY[*HOLD][,KEY[*HOLD]...]`, `shot NAME` and `quit`.
-Input and captures address the game's own window, so it needs neither focus nor the foreground.
+Input goes to the game's own window, so it needs neither focus nor the foreground. A game that was
+started with `--headless` never shows that window, and takes the pictures itself.
 Only the process started here is ever stopped. The result is printed and saved as DIR/report.json.
 """
 import argparse
@@ -45,7 +46,8 @@ user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, w
 PW_CLIENTONLY_FULLCONTENT = 3
 WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
 # Messages of the port, see runtime/src/port/test_input.cpp.
-WM_MOTION, WM_BUTTON, WM_PAD, WM_TEXT, WM_POINTER, WM_CHAPTER = (0x8000 + number for number in range(77, 83))
+WM_MOTION, WM_BUTTON, WM_PAD, WM_TEXT, WM_POINTER, WM_CHAPTER, WM_CAPTURE, WM_SETTINGS = (
+    0x8000 + number for number in range(77, 85))
 CHAPTERS = {"forest": 1, "room": 2, "city": 3, "citadel": 4}
 PADS = {"xbox": 0x045E0B12, "ps5": 0x054C0CE6, "ps4": 0x054C09CC, "none": 0}
 PAD_BUTTONS = {name: 0x100 + i for i, name in enumerate(
@@ -64,19 +66,21 @@ class BitmapInfo(ctypes.Structure):
                 ("used", wintypes.DWORD), ("important", wintypes.DWORD), ("colors", wintypes.DWORD * 3)]
 
 
-def find_window(pid):
+def find_window(pid, headless=False):
+    """The largest window of the game. In a headless one that is hidden."""
     best = [None, 0]
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def visit(hwnd, _):
         owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        if owner.value == pid and user32.IsWindowVisible(hwnd):
+        if owner.value == pid and (headless or user32.IsWindowVisible(hwnd)):
             name = ctypes.create_unicode_buffer(64)
             user32.GetClassNameW(hwnd, name, 64)
             rect = wintypes.RECT()
             user32.GetClientRect(hwnd, ctypes.byref(rect))
-            if name.value != "ConsoleWindowClass" and rect.right * rect.bottom > best[1]:
+            is_game = name.value == "SDL_app" if headless else name.value != "ConsoleWindowClass"
+            if is_game and rect.right * rect.bottom > best[1]:
                 best[:] = [hwnd, rect.right * rect.bottom]
         return True
 
@@ -109,6 +113,37 @@ def capture(hwnd):
     gdi32.DeleteDC(dc)
     user32.ReleaseDC(None, screen)
     return Image.frombuffer("RGB", (w, h), data, "raw", "BGRX", 0, 1).copy() if ok else None
+
+
+class Camera:
+    """Takes pictures of the game, and hands them on when they are there."""
+
+    def __init__(self, folder):
+        self.folder, self.waiting = folder, []
+        self.old = set(folder.glob("*.png")) if folder else set()
+
+    def take(self, hwnd, use):
+        if not self.folder:
+            image = capture(hwnd)
+            if image:
+                use(image)
+            return
+        user32.PostMessageW(hwnd, WM_CAPTURE, 0, 0)
+        self.waiting.append(use)
+
+    def look(self):
+        """The game saves its pictures in the order they were asked for."""
+        if not self.waiting:
+            return
+        for file in sorted(set(self.folder.glob("*.png")) - self.old):
+            try:
+                with Image.open(file) as picture:
+                    image = picture.convert("RGB")
+                file.unlink()
+            except OSError:
+                return  # It is still being written.
+            if self.waiting:
+                self.waiting.pop(0)(image)
 
 
 def send_motion(hwnd, x, y):
@@ -197,12 +232,17 @@ def main():
     obeyed, leaving, held, until = 0, False, set(), {}
     with open(args.out / "stdout.log", "wb") as log:
         start = time.monotonic()
-        game = subprocess.Popen(command, cwd=args.cwd, stdout=log, stderr=subprocess.STDOUT)
+        headless = "--headless" in command
+        game = subprocess.Popen(command, cwd=args.cwd, stdout=log, stderr=subprocess.STDOUT,
+                                creationflags=subprocess.CREATE_NO_WINDOW if headless else 0)
+        (args.out / "game.json").write_text(json.dumps({"pid": game.pid, "headless": headless}), "utf-8")
+        camera = Camera(Path(args.cwd or ".") / "user/screenshots" if headless else None)
         job = end_with_us(game)  # noqa: F841 (lives as long as this process)
         next_shot, previous = args.every, None
         try:
             while (now := time.monotonic() - start) < args.seconds and game.poll() is None and not leaving:
-                hwnd = find_window(game.pid)
+                hwnd = find_window(game.pid, headless)
+                camera.look()
                 lines = commands.read_text("utf-8").split(chr(10))[:-1] if args.live else []
                 for line in lines[obeyed:]:
                     if line == "quit":
@@ -210,6 +250,9 @@ def main():
                     elif line.startswith("mouse "):
                         if hwnd:
                             send_motion(hwnd, *map(int, line.split()[1:]))
+                    elif line == "reload":
+                        if hwnd:
+                            user32.PostMessageW(hwnd, WM_SETTINGS, 0, 0)
                     elif line.startswith("text "):
                         if hwnd:
                             send_text(hwnd, line[5:])
@@ -225,11 +268,12 @@ def main():
                         if hwnd:
                             user32.PostMessageW(hwnd, WM_CHAPTER, CHAPTERS[line.split()[1]], 0)
                     elif line.startswith("shot "):
-                        image = capture(hwnd) if hwnd else None
-                        if image:
+                        def keep(image, name=line[5:]):
                             unfinished = args.out / "unfinished"
-                            image.save(unfinished, "PNG")
-                            unfinished.replace(args.out / (line[5:] + ".png"))
+                            image.save(unfinished, "PNG", compress_level=1)
+                            unfinished.replace(args.out / (name + ".png"))
+                        if hwnd:
+                            camera.take(hwnd, keep)
                     else:
                         try:  # Keys with commas between them go down together.
                             pressed = parse_keys(",".join(f"{now}:{key}" for key in line.split(",")))
@@ -251,8 +295,9 @@ def main():
                         (held.add if down else held.discard)(key)
                 if now >= next_shot:
                     next_shot += args.every
-                    image = capture(hwnd) if hwnd else None
-                    if image:
+
+                    def note(image, now=now):
+                        nonlocal previous
                         name = f"{now:05.1f}s.png"
                         image.save(args.out / name)
                         small = image.convert("L").resize((160, 90))
@@ -263,6 +308,8 @@ def main():
                                       "contrast": round(stat.stddev[0], 1),
                                       "change": moved and round(moved, 2)})
                         titles.append(title(hwnd))
+                    if hwnd:
+                        camera.take(hwnd, note)
                 time.sleep(0.02)
             code = game.poll()
         finally:

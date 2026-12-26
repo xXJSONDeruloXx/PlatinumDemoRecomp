@@ -10,6 +10,7 @@
 #include "core/user_settings.h"
 #include "mouse.h"
 #include "mouse_error.h"
+#include "port/headless.h"
 #include "sdl_window.h"
 
 extern Frontend::WindowSDL* g_window;
@@ -64,7 +65,9 @@ int PS4_SYSV_ABI sceMouseGetDeviceInfo() {
 int PS4_SYSV_ABI sceMouseInit() {
     g_are_mice_enabled = EmulatorSettings.IsMiceUsedAsMice();
     if (g_are_mice_enabled) {
-        SDL_WarpMouseInWindow(g_window->GetSDLWindow(), 1, 1);
+        if (!Port::IsHeadless()) {
+            SDL_WarpMouseInWindow(g_window->GetSDLWindow(), 1, 1);
+        }
         SDL_SetWindowRelativeMouseMode(g_window->GetSDLWindow(), true);
     }
     int micecount = 0;

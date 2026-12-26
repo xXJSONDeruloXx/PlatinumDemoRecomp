@@ -29,6 +29,7 @@
 #include "imgui/big_picture/big_picture.h"
 #include "port/dlss_files.h"
 #include "port/game_folder.h"
+#include "port/headless.h"
 #include "port/settings.h"
 
 #ifdef _WIN32
@@ -88,6 +89,7 @@ int main(int argc, char* argv[]) {
     std::optional<std::string> fullscreenStr;
     bool ignoreGamePatch = false;
     bool showFps = false;
+    bool headless = false;
     bool configClean = false;
     bool configGlobal = false;
     bool bigPicture = false;
@@ -131,6 +133,8 @@ int main(int argc, char* argv[]) {
 #endif
 
     app.add_flag("--show-fps", showFps);
+    app.add_flag("--headless", headless,
+                 "For tests: no window, no sound, and no real controllers");
     app.add_flag("--config-clean", configClean);
     app.add_flag("--config-global", configGlobal);
     app.add_flag("--log-append", append_log);
@@ -164,6 +168,10 @@ int main(int argc, char* argv[]) {
         }
     } catch (const CLI::ParseError& e) {
         return app.exit(e);
+    }
+
+    if (headless) {
+        Port::StartHeadless();
     }
 
     if (getDlss->count()) {
@@ -302,7 +310,7 @@ int main(int argc, char* argv[]) {
         if (!found) {
             LOG_ERROR(Debug, "Game ID or file path not found: {}", *gamePath);
             const auto text = fmt::format("The demo was not found at this place: {}", *gamePath);
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, Port::AppName, text.c_str(), nullptr);
+            Port::ShowError(text);
             return 1;
         }
     }

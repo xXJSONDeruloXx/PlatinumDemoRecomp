@@ -9,6 +9,7 @@ Steps run in order: a place (`-110.7,6.7`, metres on the two level axes), a plac
 where it ended, or where it got stuck. It needs mouse sensitivity 1.
 """
 import ctypes
+import json
 import math
 import re
 import struct
@@ -35,9 +36,8 @@ def turn_between(a, b):
 class Game:
     def __init__(self, run):
         self.run = run
-        rows = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True).stdout
-        found = re.search(r'"(?:PlatinumDemoRecomp|shadps4).exe","([0-9]+)"', rows)
-        self.process = kernel.OpenProcess(0x0410, False, int(found[1]))
+        pid = json.loads((run / "game.json").read_text("utf-8"))["pid"]
+        self.process = kernel.OpenProcess(0x0410, False, pid)
         log = (run / "stdout.log").read_bytes()
         self.vtable = int(re.search(rb"Loading module eboot.bin to 0x([0-9a-f]+)", log)[1], 16) + CAMERA_VTABLE
         self.camera = 0

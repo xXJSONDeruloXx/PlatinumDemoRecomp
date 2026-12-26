@@ -2,6 +2,9 @@
 
     python play.py RUN_DIR GAME_DIR [--set GPU.direct_memory_access_enabled=true] [--port fps_limit=120]
                    [--seconds 100] [--every 5] [--keys "20:n"] [--exe build/PlatinumDemoRecomp.exe]
+                   [--window]
+
+The game runs without a window, sound or real controllers, so that it disturbs nobody. --window shows it.
 
 RUN_DIR/user is the profile; --set edits its config.json and --port its port.ini. Shader caches and
 saves stay in it between runs. Everything else goes to drive.py, which writes captures and report.json.
@@ -36,6 +39,7 @@ def main():
     parser.add_argument("--every", default="5")
     parser.add_argument("--keys", default="")
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--window", action="store_true", help="show the game")
     args = parser.parse_args()
 
     run = args.run.resolve()
@@ -61,7 +65,8 @@ def main():
         shutil.copy2(library, run / library.name)
     code = subprocess.call([sys.executable, str(HERE / "drive.py"), "--out", str(run), "--cwd", str(run),
                             "--seconds", args.seconds, "--every", args.every, "--keys", args.keys, *["--live"] * args.live, "--",
-                            str(exe), "-g", str(args.game.resolve() / "eboot.bin")],
+                            str(exe), "-g", str(args.game.resolve() / "eboot.bin"),
+                            *["--headless"] * (not args.window)],
                            stdout=subprocess.DEVNULL)
 
     report = json.loads((run / "report.json").read_text("utf-8"))

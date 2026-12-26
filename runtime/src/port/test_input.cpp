@@ -10,7 +10,9 @@
 #include "port/chapters.h"
 #include "port/menu.h"
 #include "port/mouse.h"
+#include "port/settings.h"
 #include "port/test_input.h"
+#include "video_core/renderdoc.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -21,15 +23,17 @@ namespace Port {
 #ifdef _WIN32
 namespace {
 
-constexpr UINT TestMotion = WM_APP + 77; ///< Pixels to the right and down.
-constexpr UINT TestButton = WM_APP + 78; ///< SDL mouse button, and whether it is down.
-constexpr UINT TestPad = WM_APP + 79;    ///< One of the following and a value.
-constexpr UINT TestText = WM_APP + 80;    ///< A character that was typed.
-constexpr UINT TestPointer = WM_APP + 81; ///< Where the pointer is in the window.
-constexpr UINT TestChapter = WM_APP + 82; ///< The number of a chapter to go to.
-constexpr WPARAM PadButton = 0x100;      ///< Plus the SDL button.
-constexpr WPARAM PadAxis = 0x200;        ///< Plus the SDL axis.
-constexpr WPARAM PadConnect = 0x300;     ///< The value has the vendor and the product, 0 unplugs.
+constexpr UINT TestMotion = WM_APP + 77;   ///< Pixels to the right and down.
+constexpr UINT TestButton = WM_APP + 78;   ///< SDL mouse button, and whether it is down.
+constexpr UINT TestPad = WM_APP + 79;      ///< One of the following and a value.
+constexpr UINT TestText = WM_APP + 80;     ///< A character that was typed.
+constexpr UINT TestPointer = WM_APP + 81;  ///< Where the pointer is in the window.
+constexpr UINT TestChapter = WM_APP + 82;  ///< The number of a chapter to go to.
+constexpr UINT TestCapture = WM_APP + 83;  ///< Saves what the player sees as a screenshot.
+constexpr UINT TestSettings = WM_APP + 84; ///< Reads port.ini again.
+constexpr WPARAM PadButton = 0x100;        ///< Plus the SDL button.
+constexpr WPARAM PadAxis = 0x200;          ///< Plus the SDL axis.
+constexpr WPARAM PadConnect = 0x300;       ///< The value has the vendor and the product, 0 unplugs.
 
 SDL_Window* window{};
 SDL_JoystickID pad_id{};
@@ -61,7 +65,8 @@ void OnPad(WPARAM what, LPARAM value) {
     if (what == PadConnect) {
         ConnectPad(static_cast<Uint32>(value));
     } else if (pad && what >= PadAxis) {
-        SDL_SetJoystickVirtualAxis(pad, static_cast<int>(what - PadAxis), static_cast<Sint16>(value));
+        SDL_SetJoystickVirtualAxis(pad, static_cast<int>(what - PadAxis),
+                                   static_cast<Sint16>(value));
     } else if (pad && what >= PadButton) {
         SDL_SetJoystickVirtualButton(pad, static_cast<int>(what - PadButton), value != 0);
     }
@@ -114,6 +119,13 @@ bool SDLCALL OnMessage(void*, MSG* message) {
     }
     case TestChapter:
         Chapters::GoTo(static_cast<Chapters::Chapter>(message->wParam));
+        return false;
+    case TestCapture:
+        VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::WithOverlays);
+        return false;
+    case TestSettings:
+        LoadSettings();
+        SaveSettings(); // Shows the harness what became of them.
         return false;
     case TestPad:
         OnPad(message->wParam, message->lParam);

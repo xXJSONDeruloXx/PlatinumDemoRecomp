@@ -984,6 +984,8 @@ set(COMMON src/common/logging/classes.cpp
            src/port/chapters.h
            src/port/menu_flow_patch.cpp
            src/port/menu_flow_patch.h
+           src/port/headless.cpp
+           src/port/headless.h
            src/port/intro_patch.cpp
            src/port/jitter_patch.cpp
            src/port/jitter_patch.h

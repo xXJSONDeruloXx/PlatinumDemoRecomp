@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <mutex>
-#include <SDL3/SDL_messagebox.h>
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -11,6 +10,7 @@
 #include "common/debug.h"
 #include "common/types.h"
 #include "imgui/renderer/imgui_core.h"
+#include "port/headless.h"
 #include "port/settings.h"
 #include "port/upscaler.h"
 #include "sdl_window.h"
@@ -228,7 +228,7 @@ void Instance::ReportFault() const {
                    "Ray tracing may have been too much for it, so it is off at the next start. "
                    "F9 or the settings turn it on again. A lower quality or render scale may help.";
         }
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Platinum Demo", text, nullptr);
+        Port::ShowError(text);
     });
 }
 

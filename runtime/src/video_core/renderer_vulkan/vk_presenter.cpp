@@ -16,6 +16,7 @@
 #include "imgui/renderer/imgui_core.h"
 #include "imgui/renderer/imgui_impl_vulkan.h"
 #include "imgui/shadnet_notifications_layer.h"
+#include "port/headless.h"
 #include "port/menu.h"
 #include "sdl_window.h"
 #include "video_core/buffer_cache/buffer.h"
@@ -436,7 +437,7 @@ static void SavePendingScreenshot(const ScreenshotReadback& readback) {
 
     LOG_INFO(Render_Vulkan, "Saved screenshot: {}", primary_path.string());
 
-    {
+    if (!Port::IsHeadless()) { // The next picture would have the message in it.
         Libraries::Kernel::OrbisNotificationRequest req{};
         req.type = 1;
         req.msg_id = 0x062;
