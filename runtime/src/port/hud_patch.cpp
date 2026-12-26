@@ -68,14 +68,23 @@ constexpr std::array<std::string_view, 6> Menus{
 /// From the edge of the layout to the edge of the output, in pixels of the layout.
 Position border;
 
+/// The hand that points at a line of a menu. A spare one blinks at 0, 0 of the layout, so that a
+/// 16:9 screen shows nothing of it but the lowest row.
+constexpr std::string_view Pointer = "common/cmn_yubi_cursor/";
+
 /// True while a movie of a menu is drawn.
 thread_local bool is_menu;
+/// True while a pointer is drawn, and where.
+thread_local bool is_pointer;
+thread_local Position pointer;
 
-Position PS4_SYSV_ABI MoveMovie(const u8* movie) {
+Position PS4_SYSV_ABI MoveMovie(const u8* movie, float x, float y) {
     const char* text;
     std::memcpy(&text, movie + MovieName, sizeof(text));
     const std::string_view name{text ? text : ""};
     is_menu = std::ranges::any_of(Menus, [&](auto menu) { return name.starts_with(menu); });
+    is_pointer = name.starts_with(Pointer);
+    pointer = {x, y};
     if (GetSettings().hud_position != Settings::HudAtEdges) {
         return {0.0f, 0.0f};
     }
@@ -97,14 +106,17 @@ struct Matrix {
 
 /// What the layout needs in one direction.
 struct Extent {
-    Extent(float from, float to, float scale, float shift, float layout) {
+    Extent(float from, float to, float scale, float shift, float layout, float parent) {
         const auto [low, high] = std::minmax({from * scale + shift, to * scale + shift});
         constexpr float tolerance = 12.0f; // Some covers miss the edges by a few pixels.
         covers = low <= tolerance && high >= layout - tolerance;
         is_outside = high <= 0.0f || low >= layout;
+        const float middle = parent + (low + high) / 2;
+        is_middle_outside = middle <= 0.0f || middle >= layout;
     }
     bool covers;
     bool is_outside;
+    bool is_middle_outside;
 };
 
 void PS4_SYSV_ABI PlaceRectangle(const Matrix* from, const u8* shape, Matrix* to) {
@@ -118,9 +130,10 @@ void PS4_SYSV_ABI PlaceRectangle(const Matrix* from, const u8* shape, Matrix* to
     if (from->skew_x != 0.0f || from->skew_y != 0.0f) {
         return;
     }
-    const Extent x{bounds[0], bounds[2], from->scale_x, from->x, LayoutWidth};
-    const Extent y{bounds[1], bounds[3], from->scale_y, from->y, LayoutHeight};
-    if (is_menu && (x.is_outside || y.is_outside)) {
+    const Extent x{bounds[0], bounds[2], from->scale_x, from->x, LayoutWidth, pointer.x};
+    const Extent y{bounds[1], bounds[3], from->scale_y, from->y, LayoutHeight, pointer.y};
+    if ((is_menu && !is_pointer && (x.is_outside || y.is_outside)) ||
+        (is_pointer && (x.is_middle_outside || y.is_middle_outside))) {
         to->scale_x = to->scale_y = 0.0f;
         return;
     }
