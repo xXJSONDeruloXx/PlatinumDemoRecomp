@@ -53,6 +53,8 @@ class BufferCache {
     static constexpr u64 NUM_ARENA_PAGES = u64{1} << (ADDRESS_SPACE_BITS - ARENA_PAGE_BITS);
     static constexpr u64 MIN_BLOCK_SIZE = 16_KB;
     static constexpr u64 STREAM_THRESHOLD = 16_KB;
+    static constexpr u32 NumStreamedPages = 1 << 14;
+    static constexpr u32 MinStreamedUses = 32;
 
 public:
     explicit BufferCache(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler,
@@ -144,6 +146,9 @@ private:
 
     void EnsureResident(const Buffer* arena, u64 first_block, u64 last_block);
 
+    /// Whether to copy a small buffer for this one use, rather than to keep it on the GPU.
+    bool ShouldStream(VAddr device_addr, u32 size);
+
     void DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size, bool async);
 
     bool SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size, bool is_written,
@@ -185,6 +190,12 @@ private:
         }
     };
     IntervalList<Backing> resident_ranges;
+    struct StreamedPage {
+        u64 page;
+        u32 num_uses;
+        u32 max_uses; ///< It goes to the GPU after that many. Doubles when it changes afterwards.
+    };
+    std::vector<StreamedPage> streamed_pages{NumStreamedPages};
 
     u32 arena_memory_type_index{};
     u32 block_size{};

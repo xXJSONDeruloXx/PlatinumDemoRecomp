@@ -772,19 +772,28 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     if (recorded) {
         runtime_infos[u32(sw_stage)] = recorded->runtime_info;
     }
-    auto runtime_info = recorded ? recorded->runtime_info : BuildRuntimeInfo(hw_stage, sw_stage);
+    const auto& runtime_info =
+        recorded ? runtime_infos[u32(sw_stage)] : BuildRuntimeInfo(hw_stage, sw_stage);
     const auto* replayed = recorded ? &recorded->inputs : nullptr;
     if (sw_stage == SwStage::Fragment) {
         fs_export_targets = runtime_info.hw.fs.export_targets;
     }
-    auto [it_pgm, new_program] = program_cache.try_emplace(params.hash);
-    if (new_program) {
-        it_pgm.value() = std::make_unique<Program>(hw_stage, sw_stage, params);
-        auto& program = it_pgm.value();
+    auto& last = last_programs[u32(sw_stage)];
+    if (!last.program || last.hash != params.hash) {
+        const auto it = program_cache.find(params.hash);
+        last = {params.hash, it != program_cache.end() ? it->second.get() : nullptr};
+    }
+    if (!last.program) {
+        last.program = program_cache
+                           .emplace(params.hash,
+                                    std::make_unique<Program>(hw_stage, sw_stage, params))
+                           .first->second.get();
+        auto* program = last.program;
         program->info.replayed = replayed;
         auto start = binding;
-        const auto module = CompileModule(program->info, runtime_info, params.code, 0, binding);
-        auto spec = Shader::StageSpecialization(program->info, runtime_info, profile, start);
+        auto compiled_info = runtime_info;
+        const auto module = CompileModule(program->info, compiled_info, params.code, 0, binding);
+        auto spec = Shader::StageSpecialization(program->info, compiled_info, profile, start);
         const auto perm_hash = HashCombine(params.hash, 0);
 
         RegisterShaderMeta(program->info, spec.fetch_shader_data, spec, perm_hash, 0);
@@ -795,7 +804,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         return std::make_tuple(&program->info, module, perm_hash);
     }
 
-    auto& program = it_pgm.value();
+    auto* program = last.program;
     auto& info = program->info;
     info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
     info.user_data = params.user_data;
@@ -812,7 +821,8 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     if (it == program->modules.end()) {
         auto new_info = Shader::Info(hw_stage, sw_stage, params);
         new_info.replayed = replayed;
-        module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
+        auto compiled_info = runtime_info;
+        module = CompileModule(new_info, compiled_info, params.code, perm_idx, binding);
 
         RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
         program->AddPermut(module, std::move(spec));

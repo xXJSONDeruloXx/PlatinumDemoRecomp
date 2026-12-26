@@ -64,6 +64,14 @@ public:
             return;
         }
 
+        if constexpr (std::same_as<IV, Interval>) {
+            // Nothing tells such intervals apart, so there may be nothing to add.
+            const auto it = std::ranges::upper_bound(intervals, value.start, {}, &IV::end);
+            if (it != intervals.end() && it->start <= value.start && it->end >= value.end) {
+                return;
+            }
+        }
+
         IV out[3];
         std::size_t m = 0;
 

@@ -23,6 +23,12 @@ public:
         : tracker{&tracker_}, readbacks_mode{EmulatorSettings.GetReadbacksMode()} {}
     ~MemoryTracker() = default;
 
+    /// Returns true if anything is known about the region
+    bool IsRegionTracked(VAddr cpu_addr, u64 size) const noexcept {
+        return top_tier[cpu_addr >> HIGHER_PAGE_BITS] &&
+               top_tier[(cpu_addr + size - 1) >> HIGHER_PAGE_BITS];
+    }
+
     /// Returns true if a region has been modified from the GPU
     bool IsRegionGpuModified(VAddr cpu_addr, u64 size) noexcept {
         return IteratePages(cpu_addr, size, [](RegionManager* manager, u64 offset, u64 size) {

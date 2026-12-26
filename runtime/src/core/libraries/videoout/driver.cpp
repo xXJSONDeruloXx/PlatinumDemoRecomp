@@ -335,6 +335,7 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
         .index = index,
         .eop = is_eop,
     });
+    request_added.notify_one();
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {
@@ -361,7 +362,28 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         return {};
     };
 
+    // A picture that misses its vblank is shown as soon as it is there, and the next vblank comes a
+    // period later. Waiting for the next vblank would halve the frame rate.
+    const auto wait_for_late_request = [&] {
+        const auto from = std::chrono::steady_clock::now();
+        std::unique_lock lk{mutex};
+        // The rest of the wait is left to the timer, which is more exact.
+        const auto longest = timer.GetTotalWait() - std::chrono::milliseconds{1};
+        const bool is_there =
+            request_added.wait_for(lk, longest, [this] { return !requests.empty(); });
+        lk.unlock();
+        if (is_there) {
+            timer = Common::AccurateTimer{period()};
+        } else {
+            timer.Spend(std::chrono::steady_clock::now() - from);
+        }
+    };
+    bool is_late = false;
+
     while (!token.stop_requested()) {
+        if (is_late) {
+            wait_for_late_request();
+        }
         if (const int wanted = Port::GetSettings().fps_limit; wanted != fps_limit) {
             fps_limit = wanted;
             timer = Common::AccurateTimer{period()};
@@ -378,6 +400,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         auto& vblank_status = main_port.vblank_status;
         {
             const auto request = receive_request();
+            is_late = !request;
             if (!request) {
                 if (timer.GetTotalWait().count() < 0) { // Dont draw too fast
                     if (!main_port.is_open) {

@@ -711,6 +711,30 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
     backing = new_backing;
 }
 
+void Runtime::BufferBarriers::ReadList::Add(const Interval& range) {
+    if (added.empty() || added.back().start != range.start || added.back().end != range.end) {
+        added.push_back(range);
+    }
+}
+
+bool Runtime::BufferBarriers::ReadList::Overlaps(u64 start, u64 end) {
+    std::ranges::sort(added, {}, &Interval::start);
+    for (auto it = added.begin(); it != added.end();) {
+        Interval merged = *it;
+        for (++it; it != added.end() && it->start <= merged.end; ++it) {
+            merged.end = std::max(merged.end, it->end);
+        }
+        sorted.Add(merged);
+    }
+    added.clear();
+    return sorted.Overlaps(start, end);
+}
+
+void Runtime::BufferBarriers::ReadList::Clear() {
+    sorted.Clear();
+    added.clear();
+}
+
 bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
                                bool check_read_access) {
     MakeCurrent(handle);
@@ -782,8 +806,11 @@ void Runtime::FlushBarriers() {
         resource.read_ranges.Clear();
         resource.write_ranges.Clear();
     }
-    resources.clear();
-    resource = nullptr;
+    // Keeps their memory for the next ranges. A few buffers get nearly all of them.
+    if (constexpr size_t MaxKept = 64; resources.size() > MaxKept) {
+        resources.clear();
+        resource = nullptr;
+    }
 }
 
 void Runtime::MakeCurrent(const VideoCore::Buffer* handle) {

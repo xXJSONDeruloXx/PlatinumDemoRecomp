@@ -219,7 +219,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     const bool skip_stream_buffer = True(flags & ObtainBufferFlags::IgnoreStreamBuffer);
     // For read-only buffers use device local stream buffer to reduce renderpass breaks.
     if (!is_written && !skip_stream_buffer && size <= STREAM_THRESHOLD &&
-        !IsRegionGpuModified(device_addr, size)) {
+        !IsRegionGpuModified(device_addr, size) && ShouldStream(device_addr, size)) {
         const auto [data, offset] = stream_buffer.Map(size, instance.UniformMinAlignment());
         memory->CopySparseMemory(device_addr, data, size);
         stream_buffer.Commit();
@@ -237,6 +237,26 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
         gpu_modified_ranges.Add(device_addr, size);
     }
     return {arena, arena->Offset(device_addr)};
+}
+
+bool BufferCache::ShouldStream(VAddr device_addr, u32 size) {
+    if (!memory_tracker->IsRegionTracked(device_addr, size)) {
+        return true;
+    }
+    if (!IsRegionCpuModified(device_addr, size)) {
+        return false; // The GPU has it as it is.
+    }
+    const u64 page = device_addr / BYTES_PER_PAGE;
+    auto& entry = streamed_pages[page % NumStreamedPages];
+    if (entry.page != page) {
+        entry = {.page = page, .num_uses = 0, .max_uses = MinStreamedUses};
+    }
+    if (++entry.num_uses < entry.max_uses) {
+        return true;
+    }
+    entry.num_uses = 0;
+    entry.max_uses = std::min(entry.max_uses * 2, 1u << 30);
+    return false;
 }
 
 std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_addr, u32 size) {
@@ -382,6 +402,10 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
 }
 
 void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_block) {
+    if (resident_ranges.Contains(first_block, last_block + 1)) {
+        return;
+    }
+
     u32 resident_blocks{};
     IntervalList bind_ranges;
     resident_ranges.ForEachGap(first_block, last_block + 1, [&](u64 start, u64 end) {

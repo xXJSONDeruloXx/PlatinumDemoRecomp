@@ -960,9 +960,11 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
 
     // Build list of ranges covering the requested buffers
     VertexInputs<BufferRange> ranges{};
+    VertexInputs<u64> mapped_sizes;
     for (const auto& buffer : guest_buffers) {
         const u64 mapped_size =
             buffer.base_address != 0 ? MappedSize(buffer.base_address, buffer.GetSize()) : 0;
+        mapped_sizes.push_back(mapped_size);
         if (mapped_size != 0) {
             ranges.emplace_back(buffer.base_address, buffer.base_address + mapped_size);
         }
@@ -999,14 +1001,14 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
     VertexInputs<vk::DeviceSize> host_offsets;
     VertexInputs<vk::DeviceSize> host_sizes;
     VertexInputs<vk::DeviceSize> host_strides;
-    for (const auto& buffer : guest_buffers) {
+    for (u32 i = 0; i < guest_buffers.size(); ++i) {
+        const auto& buffer = guest_buffers[i];
         const auto host_buffer_info =
             std::ranges::find_if(ranges_merged, [&](const BufferRange& range) {
                 return buffer.base_address >= range.base_address &&
                        buffer.base_address < range.end_address;
             });
-        const u64 mapped_size =
-            buffer.base_address != 0 ? MappedSize(buffer.base_address, buffer.GetSize()) : 0;
+        const u64 mapped_size = mapped_sizes[i];
         if (mapped_size != 0 && host_buffer_info != ranges_merged.cend()) {
             host_buffers.emplace_back(host_buffer_info->buffer->Handle());
             host_offsets.push_back(host_buffer_info->offset + buffer.base_address -

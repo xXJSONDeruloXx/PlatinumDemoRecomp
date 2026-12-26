@@ -115,6 +115,7 @@ private:
     VideoOutPort main_port{};
     std::jthread present_thread;
     std::queue<Request> requests;
+    std::condition_variable request_added;
 };
 
 } // namespace Libraries::VideoOut

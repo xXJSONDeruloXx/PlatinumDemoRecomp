@@ -94,9 +94,18 @@ private:
     StagingBufferPool staging_pool;
     struct BufferBarriers {
         const VideoCore::Buffer* handle;
-        using AccessList = IntervalList<Interval>;
-        AccessList read_ranges;
-        AccessList write_ranges;
+        /// There are many more reads than questions about them, so they get in order when asked.
+        struct ReadList {
+            void Add(const Interval& range);
+            bool Overlaps(u64 start, u64 end);
+            void Clear();
+
+        private:
+            IntervalList<Interval> sorted;
+            std::vector<Interval> added;
+        };
+        ReadList read_ranges;
+        IntervalList<Interval> write_ranges;
     };
     BufferBarriers* resource{};
     std::vector<BufferBarriers> resources;

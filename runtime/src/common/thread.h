@@ -42,6 +42,11 @@ public:
 
     void End();
 
+    /// Takes time off the next wait that was already spent waiting.
+    void Spend(std::chrono::nanoseconds time) {
+        total_wait -= time;
+    }
+
     std::chrono::nanoseconds GetTotalWait() const {
         return total_wait;
     }
