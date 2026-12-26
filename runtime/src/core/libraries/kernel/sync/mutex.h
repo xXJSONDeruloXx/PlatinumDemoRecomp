@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 
 #include "common/types.h"
@@ -15,10 +17,16 @@
 
 namespace Libraries::Kernel {
 
+/// On Windows this only calls the system when a thread really has to wait. The game locks thousands
+/// of times in a frame, nearly always without a dispute. A thread that wakes up also has to win the
+/// lock again: handing it over would stop everyone else until that thread runs.
 class TimedMutex {
 public:
     TimedMutex();
     ~TimedMutex();
+
+    TimedMutex(const TimedMutex&) = delete;
+    TimedMutex& operator=(const TimedMutex&) = delete;
 
     void lock();
     bool try_lock();
@@ -50,20 +58,20 @@ public:
     template <class Clock, class Duration>
     bool try_lock_until(const std::chrono::time_point<Clock, Duration>& abs_time) {
 #ifdef _WIN64
-        for (;;) {
+        if (TryFor(SpinLoops)) {
+            return true;
+        }
+        while (state.exchange(Awaited, std::memory_order_acquire) != Free) {
             const auto now = Clock::now();
             if (abs_time <= now) {
-                return try_lock();
-            }
-
-            const auto rel_ms = std::chrono::ceil<std::chrono::milliseconds>(abs_time - now);
-            u64 res = WaitForSingleObjectEx(mtx, static_cast<u64>(rel_ms.count()), true);
-            if (res == WAIT_OBJECT_0) {
-                return true;
-            } else if (res == WAIT_TIMEOUT) {
                 return false;
             }
+            constexpr s64 longest = INFINITE - 1;
+            const s64 rel_ms =
+                std::chrono::ceil<std::chrono::milliseconds>(abs_time - now).count();
+            WaitForSingleObjectEx(released, static_cast<DWORD>(std::min(rel_ms, longest)), true);
         }
+        return true;
 #else
         return mtx.try_lock_until(abs_time);
 #endif
@@ -71,7 +79,17 @@ public:
 
 private:
 #ifdef _WIN64
-    HANDLE mtx;
+    static constexpr int SpinLoops = 200; ///< A few microseconds: less than a trip to the system.
+
+    bool TryFor(int loops);
+
+    enum State : u32 {
+        Free,
+        Taken,
+        Awaited, ///< Taken, and somebody may be waiting for it.
+    };
+    std::atomic<u32> state{Free};
+    HANDLE released; ///< Lets one waiting thread try again.
 #else
     std::timed_mutex mtx;
 #endif
