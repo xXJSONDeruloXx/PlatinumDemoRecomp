@@ -103,6 +103,7 @@ one game, and wouldn't exist without the work of its authors. On top of it come:
 - changes to the game's code while it loads: resolution, aspect ratio, interface, frame rate, camera, vehicles, and
   fixes for faults of the demo itself: a black screen when a logo was skipped, and plants that were missing or in the
   wrong place for a single frame, the more often the higher the frame rate
+- a fix for the glow of bright skies and lights. The widest part of it was rounded away, or became colored rings in 4K
 - DLSS and FSR, fed with the game's own motion and depth. The game shifts its picture by parts of a pixel for its own
   antialiasing, in a pattern of 8 frames. The port makes that up to 128, as large scales need it
 - fixes to the runtime for wrong pictures, flicker and crashes that this game showed
