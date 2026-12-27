@@ -218,6 +218,279 @@
       }
     },
     {
+      "id": "ray_tracing",
+      "label": "Ray tracing",
+      "group": "Picture",
+      "help": "Light, shadows and reflections as in the real world. For fast graphics cards. F9 does the same in the game.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "ray_tracing": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "ray_tracing": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "ray_tracing": "0"
+      }
+    },
+    {
+      "id": "path_tracing",
+      "label": "Path tracing",
+      "group": "Picture",
+      "help": "Follows light all the way, off one thing onto the next. Takes the place of the four traced settings. For very fast graphics cards.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "path_tracing": "0"
+          }
+        },
+        {
+          "label": "Low",
+          "set": {
+            "path_tracing": "1"
+          }
+        },
+        {
+          "label": "Medium",
+          "set": {
+            "path_tracing": "2"
+          }
+        },
+        {
+          "label": "High",
+          "set": {
+            "path_tracing": "3"
+          }
+        },
+        {
+          "label": "Ultra",
+          "set": {
+            "path_tracing": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "path_tracing": "0"
+      },
+      "when": {
+        "ray_tracing": "1"
+      }
+    },
+    {
+      "id": "ray_reconstruction",
+      "label": "DLSS Ray Reconstruction",
+      "group": "Picture",
+      "help": "Lets DLSS take the noise out of traced light. Needs one more file from NVIDIA: the game's own menu (F1) downloads it.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "ray_reconstruction": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "ray_reconstruction": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "ray_reconstruction": "1"
+      },
+      "when": {
+        "ray_tracing": "1"
+      }
+    },
+    {
+      "id": "ray_traced_shadows",
+      "label": "Traced shadows",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "ray_traced_shadows": "0"
+          }
+        },
+        {
+          "label": "Low",
+          "set": {
+            "ray_traced_shadows": "1"
+          }
+        },
+        {
+          "label": "Medium",
+          "set": {
+            "ray_traced_shadows": "2"
+          }
+        },
+        {
+          "label": "High",
+          "set": {
+            "ray_traced_shadows": "3"
+          }
+        },
+        {
+          "label": "Ultra",
+          "set": {
+            "ray_traced_shadows": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "ray_traced_shadows": "3"
+      },
+      "when": {
+        "ray_tracing": "1",
+        "path_tracing": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "ray_traced_occlusion",
+      "label": "Traced ambient occlusion",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "ray_traced_occlusion": "0"
+          }
+        },
+        {
+          "label": "Low",
+          "set": {
+            "ray_traced_occlusion": "1"
+          }
+        },
+        {
+          "label": "Medium",
+          "set": {
+            "ray_traced_occlusion": "2"
+          }
+        },
+        {
+          "label": "High",
+          "set": {
+            "ray_traced_occlusion": "3"
+          }
+        },
+        {
+          "label": "Ultra",
+          "set": {
+            "ray_traced_occlusion": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "ray_traced_occlusion": "3"
+      },
+      "when": {
+        "ray_tracing": "1",
+        "path_tracing": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "ray_traced_reflections",
+      "label": "Traced reflections",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "ray_traced_reflections": "0"
+          }
+        },
+        {
+          "label": "Low",
+          "set": {
+            "ray_traced_reflections": "1"
+          }
+        },
+        {
+          "label": "Medium",
+          "set": {
+            "ray_traced_reflections": "2"
+          }
+        },
+        {
+          "label": "High",
+          "set": {
+            "ray_traced_reflections": "3"
+          }
+        },
+        {
+          "label": "Ultra",
+          "set": {
+            "ray_traced_reflections": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "ray_traced_reflections": "3"
+      },
+      "when": {
+        "ray_tracing": "1",
+        "path_tracing": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "ray_traced_bounces",
+      "label": "Traced bounced light",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "ray_traced_bounces": "0"
+          }
+        },
+        {
+          "label": "Low",
+          "set": {
+            "ray_traced_bounces": "1"
+          }
+        },
+        {
+          "label": "Medium",
+          "set": {
+            "ray_traced_bounces": "2"
+          }
+        },
+        {
+          "label": "High",
+          "set": {
+            "ray_traced_bounces": "3"
+          }
+        },
+        {
+          "label": "Ultra",
+          "set": {
+            "ray_traced_bounces": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "ray_traced_bounces": "3"
+      },
+      "when": {
+        "ray_tracing": "1",
+        "path_tracing": "0"
+      },
+      "advanced": true
+    },
+    {
       "id": "fullscreen",
       "label": "Fullscreen",
       "group": "Display",
@@ -327,6 +600,45 @@
       }
     },
     {
+      "id": "field_of_view",
+      "label": "Field of view (%)",
+      "group": "Display",
+      "help": "How much the camera behind the player sees.",
+      "slider": {
+        "key": "field_of_view",
+        "min": 80,
+        "max": 150,
+        "step": 5,
+        "format": "%g"
+      },
+      "defaults": {
+        "field_of_view": "100"
+      }
+    },
+    {
+      "id": "hud_position",
+      "label": "Interface position",
+      "group": "Display",
+      "help": "For ultrawide and other pictures that aren't 16:9.",
+      "choices": [
+        {
+          "label": "Screen edges",
+          "set": {
+            "hud_position": "0"
+          }
+        },
+        {
+          "label": "Centred 16:9",
+          "set": {
+            "hud_position": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "hud_position": "0"
+      }
+    },
+    {
       "id": "show_fps",
       "label": "Show the frame rate",
       "group": "Display",
@@ -383,6 +695,69 @@
       ],
       "defaults": {
         "mouse_invert_y": "0"
+      }
+    },
+    {
+      "id": "button_icons",
+      "label": "Button prompts",
+      "group": "Controls",
+      "help": "Which buttons the game shows. Automatic follows what was used last.",
+      "choices": [
+        {
+          "label": "Automatic",
+          "set": {
+            "button_icons": "0"
+          }
+        },
+        {
+          "label": "Keyboard and mouse",
+          "set": {
+            "button_icons": "1"
+          }
+        },
+        {
+          "label": "Xbox",
+          "set": {
+            "button_icons": "2"
+          }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "button_icons": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "button_icons": "0"
+      }
+    },
+    {
+      "id": "skip_intros",
+      "label": "Intros",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Play",
+          "set": {
+            "skip_intros": "0"
+          }
+        },
+        {
+          "label": "Skip the logos",
+          "set": {
+            "skip_intros": "1"
+          }
+        },
+        {
+          "label": "Skip logos and opening",
+          "set": {
+            "skip_intros": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "skip_intros": "0"
       }
     }
   ],

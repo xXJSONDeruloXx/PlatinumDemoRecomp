@@ -248,7 +248,7 @@ set(EMULATOR_VERSION_PATCH "1")
 # The version of the port. tools/package.py checks that a release has it.
 set(PORT_VERSION_MAJOR "0")
 set(PORT_VERSION_MINOR "3")
-set(PORT_VERSION_PATCH "0")
+set(PORT_VERSION_PATCH "1")
 # Stored shaders are only good for the version of the translator that made them.
 file(GLOB_RECURSE TRANSLATOR_SOURCES CONFIGURE_DEPENDS
      src/shader_recompiler/*.cpp src/shader_recompiler/*.h
